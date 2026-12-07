@@ -322,6 +322,112 @@
     });
   }
 
+  // ── 1:1 coaching (card payment through Stripe) ──
+  var one = document.getElementById('one-form');
+  if (one && Y.oneToOne) {
+    var O = Y.oneToOne;
+    var site = { cardPayments: false, today: Y.ukToday() };
+    var productBox = one.querySelector('[data-ysp="one-products"]');
+    var slotBox = one.querySelector('[data-ysp="one-slots"]');
+    var dateSel = one.querySelector('[name=sessionDate]');
+    var dateLabel = one.querySelector('[data-ysp="one-date-label"]');
+    var oneSummary = one.querySelector('[data-ysp="one-summary"]');
+    var payNote = one.querySelector('[data-ysp="one-pay-note"]');
+    var taken = [];
+
+    productBox.innerHTML = O.products.map(function (p) {
+      var each = p.sessions > 1 ? Y.formatPrice(Math.round(p.amountPence / p.sessions)) + ' a session' : 'One hour';
+      return '<label class="choice"><input type="radio" name="productId" value="' + esc(p.id) + '" required />' +
+        '<strong>' + esc(Y.formatPrice(p.amountPence)) + '</strong><span>' + esc(p.sessions === 1 ? 'Single session' : 'Block of ' + p.sessions) + ' · ' + esc(each) + '</span></label>';
+    }).join('');
+    slotBox.innerHTML = O.slots.map(function (s) {
+      return '<label class="choice"><input type="radio" name="slotId" value="' + esc(s.id) + '" required />' +
+        '<strong>' + esc(s.day) + '</strong><span>' + esc(s.time) + '</span></label>';
+    }).join('');
+
+    var chosenProduct = function () { var el = one.querySelector('[name=productId]:checked'); return el ? Y.getOneToOneProduct(el.value) : null; };
+    var chosenSlot = function () { var el = one.querySelector('[name=slotId]:checked'); return el ? Y.getOneToOneSlot(el.value) : null; };
+    var renderDates = function () {
+      var s = chosenSlot(), keep = dateSel.value;
+      if (!s) { dateSel.disabled = true; return; }
+      var dates = Y.oneToOneDates(s.id, site.today, taken);
+      dateSel.disabled = !dates.length;
+      dateSel.innerHTML = dates.length
+        ? '<option value="">Choose a date</option>' + dates.map(function (d) { return '<option value="' + esc(d) + '"' + (d === keep ? ' selected' : '') + '>' + esc(Y.formatDate(d)) + '</option>'; }).join('')
+        : '<option value="">No free dates for this time — please try another</option>';
+    };
+    var renderOne = function () {
+      var p = chosenProduct(), s = chosenSlot();
+      dateLabel.textContent = p && p.sessions > 1 ? 'Date of First Session *' : 'Date *';
+      var btn = one.querySelector('[type=submit]');
+      if (btn && !btn.disabled) btn.textContent = site.cardPayments ? 'Continue to Secure Card Payment' : 'Request Booking';
+      payNote.textContent = site.cardPayments
+        ? 'You\'ll be taken to Stripe\'s secure page to pay by card. YSP never sees your card details. Your slot is held for 30 minutes while you pay.'
+        : 'Online card payment isn\'t available just now. Send your request and we\'ll contact you to confirm the session and arrange payment.';
+      if (!p || !s || !dateSel.value) { oneSummary.innerHTML = '<h4>Your Booking</h4><p>Choose an option, a time and a date to see your booking.</p>'; return; }
+      oneSummary.innerHTML = '<h4>Your Booking</h4>' +
+        '<p><strong>' + esc(p.name) + '</strong> — ' + esc(Y.formatPrice(p.amountPence)) + '</p>' +
+        '<p>' + (p.sessions > 1 ? 'First session: ' : '') + esc(Y.formatDate(dateSel.value)) + ', ' + esc(s.time) + ' · ' + esc(Y.venue.short) + '</p>' +
+        (p.sessions > 1 ? '<p>We\'ll arrange your other ' + (p.sessions - 1) + ' sessions with you directly.</p>' : '') +
+        (site.cardPayments ? '<p style="margin-top:8px;"><strong>To pay today by card: ' + esc(Y.formatPrice(p.amountPence)) + '</strong></p>' : '');
+    };
+    // The server says which slots are gone, whether card payments are on, and today's UK date.
+    var loadTaken = function () {
+      return fetch('/api/one-to-one/availability').then(function (r) { return r.ok ? r.json() : null; }).then(function (a) {
+        if (!a) return;
+        taken = a.taken || [];
+        site.cardPayments = !!a.cardPayments;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(a.today || '')) site.today = a.today;
+        renderDates(); renderOne();
+      }).catch(function () {});
+    };
+    productBox.addEventListener('change', renderOne);
+    slotBox.addEventListener('change', function () { dateSel.value = ''; renderDates(); renderOne(); });
+    dateSel.addEventListener('change', renderOne);
+    loadTaken(); renderOne();
+
+    one.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (!chosenProduct()) { setStatus(one, 'Please choose a single session or a block.', true); return; }
+      if (!chosenSlot()) { setStatus(one, 'Please choose a day and time.', true); return; }
+      if (!checkValidity(one)) return;
+      busy(one, true, 'Please wait…'); setStatus(one, '');
+      post('/api/one-to-one', formData(one)).then(function (r) {
+        if (r.checkoutUrl) {
+          setStatus(one, 'Taking you to Stripe to pay by card…');
+          window.location.assign(r.checkoutUrl);
+          return;
+        }
+        replaceWith(one, 'Request Received', '<p>' + esc(r.message) + '</p><p style="margin-top:12px;">Your reference is <strong>' + esc(r.reference) + '</strong>.</p>');
+      }).catch(function (err) {
+        busy(one, false); setStatus(one, failMsg(err), true);
+        if (err.code === 'slot_taken') { dateSel.value = ''; loadTaken(); }
+      });
+    });
+  }
+
+  // ── Return from Stripe after a 1:1 payment ──
+  var bookingBox = document.getElementById('booking-status');
+  if (bookingBox) {
+    var bref = params.get('ref');
+    if (!bref) {
+      bookingBox.innerHTML = '<p>We couldn\'t find a booking reference. If you\'ve just paid, please check your email or contact ' + esc(EMAIL) + '.</p>';
+    } else {
+      fetch('/api/one-to-one/status?ref=' + encodeURIComponent(bref)).then(function (r) {
+        if (!r.ok) throw new Error();
+        return r.json();
+      }).then(function (s) {
+        bookingBox.innerHTML = '<div style="font-size:3rem;margin-bottom:16px;" aria-hidden="true">' + (s.status === 'paid' || s.status === 'requested' ? '✅' : 'ℹ️') + '</div>' +
+          '<h3>' + esc(s.headline) + '</h3><p>' + esc(s.message) + '</p>' +
+          '<p style="margin-top:16px;font-size:0.9rem;"><strong>' + esc(s.product) + '</strong> · ' + esc(s.when) + ' · ' + esc(s.venue) + '</p>' +
+          '<p style="margin-top:8px;font-size:0.9rem;">Reference: <strong>' + esc(s.reference) + '</strong></p>' +
+          (s.status === 'expired' || s.status === 'pending_payment' ? '<p style="margin-top:20px;"><a class="btn btn-primary" href="book.html?mode=one">Back to 1:1 Booking</a></p>' : '');
+      }).catch(function () {
+        bookingBox.innerHTML = '<p>We couldn\'t load your booking just now. If you completed the payment, it has been received — we\'ll email you. Questions? ' + esc(EMAIL) + '</p>';
+      });
+    }
+  }
+
   // ── Return from GoCardless / Stripe: registration status ──
   var statusBox = document.getElementById('registration-status');
   if (statusBox) {

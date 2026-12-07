@@ -6,6 +6,7 @@ const validate = require('./validate');
 const gocardless = require('./gocardless');
 const stripeMod = require('./stripe');
 const billingMod = require('./billing');
+const bookingsMod = require('./bookings');
 const notifyMod = require('./notify');
 const dbMod = require('./db');
 const emails = require('./emails');
@@ -35,6 +36,7 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
   if (gc === undefined) gc = config.gocardless.enabled && db ? gocardless.client(config.gocardless) : null;
   if (stripe === undefined) stripe = config.stripe && config.stripe.enabled && db ? stripeMod.client(config.stripe) : null;
   const billing = db ? billingMod.create({ db, config, gc, stripe, notify, log, now }) : null;
+  const bookings = db ? bookingsMod.create({ db, config, stripe, notify, log, now }) : null;
   const emailOnly = !db;
   const settings = settingsMod.create(db, { now: () => now().getTime() });
   const adminAuth = db ? adminAuthMod.create({ db, config, now }) : null;
@@ -189,7 +191,39 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
     }
     let ev;
     try { ev = JSON.parse(raw.toString('utf8')); } catch { return send(res, 400, { error: 'Invalid JSON' }); }
+    // 1:1 bookings label their Stripe objects; everything else is a membership payment.
+    const obj = ev && ev.data && ev.data.object;
+    if (obj && obj.metadata && obj.metadata.ysp_kind === bookingsMod.KIND) return send(res, 200, await bookings.handleStripeWebhook(ev));
     send(res, 200, await billing.handleStripeWebhook(ev));
+  }
+
+  // ── 1:1 coaching ──
+  async function postOneToOne(req, res) {
+    const b = await readJson(req);
+    if (b.website) return send(res, 200, { ok: true, reference: 'YSP1-OK', message: 'Thanks.' });
+    const { c, v } = validate.oneToOne(b, validate.YSP.ukToday(now()));
+    if (!c.ok) return invalid(res, c);
+    if (bookings) {
+      const out = await bookings.book(v);
+      return send(res, 201, { ok: true, ...out });
+    }
+    // Email-only: nothing is stored, so the slot can't be held and no card payment is taken.
+    const reference = billingMod.newReference('YSP1');
+    const toYsp = emails.oneToOneToYsp(v, reference, false);
+    const delivered = await notify.toYsp(toYsp.subject, toYsp.text, v.parentEmail);
+    if (!delivered) return send(res, 503, { error: UNAVAILABLE });
+    const ack = emails.oneToOneToParent(v, reference, false);
+    await notify.toParent(v.parentEmail, ack.subject, ack.text);
+    send(res, 201, { ok: true, status: 'requested', reference, message: 'Thanks — we\'ve received your 1:1 booking request. No payment has been taken. We\'ll contact you to confirm the session and arrange payment.' });
+  }
+  async function oneToOneRoutes(req, res, url) {
+    if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' }, { Allow: 'GET' });
+    if (url.pathname === '/api/one-to-one/availability') {
+      // What the booking form needs: which slots are gone, and whether card payment is on. Holds no personal data.
+      return send(res, 200, { today: validate.YSP.ukToday(now()), taken: bookings ? await bookings.taken() : [], cardPayments: Boolean(bookings && bookings.cardReady()) });
+    }
+    const st = bookings ? await bookings.publicStatus(String(url.searchParams.get('ref') || '').slice(0, 64)) : null;
+    return st ? send(res, 200, st) : send(res, 404, { error: 'Not found' });
   }
 
   // Membership journey helpers used by the Book Now page and the confirmation page.
@@ -287,6 +321,7 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
         gocardless: { enabled: config.gocardless.enabled, environment: config.gocardless.environment, problems: config.gocardless.problems },
         stripe: { enabled: Boolean(stripe), mode: config.stripe.mode, webhookConfigured: config.stripe.webhookConfigured, problems: config.stripe.problems },
         emailConfigured: notify.configured,
+        bookings: await db.all('SELECT id, reference, status, product_id, sessions, amount_pence, slot_id, session_date, parent_name, parent_email, parent_phone, child_name, child_age, emergency_name, emergency_phone, medical_info, consent_photo, notes, paid_at, created_at FROM bookings ORDER BY id DESC LIMIT 300'),
         enquiries: await db.all('SELECT * FROM enquiries ORDER BY id DESC LIMIT 200'),
         tasters: await db.all('SELECT * FROM tasters ORDER BY id DESC LIMIT 200'),
         registrations: await db.all('SELECT id, reference, membership_id, programme_id, days, amount_pence, parent_name, parent_email, parent_phone, child_name, child_age, notes, marketing_consent, existing_direct_debit, registration_status, mandate_status, subscription_status, payment_status, gc_mandate_id, gc_subscription_id, created_at, updated_at FROM registrations ORDER BY id DESC LIMIT 500'),
@@ -308,6 +343,10 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
           : `Hi ${t.parent_name},\n\nUnfortunately we can't offer the taster on ${t.day} ${t.preferred_date}. We'll be in touch about another date.\n\nYouth Sports Pathway`);
       }
       return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && (m = /^\/api\/admin\/bookings\/(\d+)\/cancel$/.exec(p))) {
+      const out = await bookings.cancel(Number(m[1]));
+      return send(res, 200, { ok: true, ...out });
     }
     if (req.method === 'POST' && (m = /^\/api\/admin\/registrations\/(\d+)\/(subscribe|cancel|status)$/.exec(p))) {
       const id = Number(m[1]);
@@ -363,7 +402,8 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
           if (handled !== null) return handled;
           return send(res, 405, { error: 'Method not allowed' });
         }
-        const routes = { '/api/enquiries': postEnquiry, '/api/tasters': postTaster, '/api/registrations': postRegistration };
+        if (url.pathname === '/api/one-to-one/availability' || url.pathname === '/api/one-to-one/status') return await oneToOneRoutes(req, res, url);
+        const routes = { '/api/enquiries': postEnquiry, '/api/tasters': postTaster, '/api/registrations': postRegistration, '/api/one-to-one': postOneToOne };
         const fn = routes[url.pathname];
         if (!fn) return send(res, 404, { error: 'Not found' });
         if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' }, { Allow: 'POST' });
@@ -374,13 +414,15 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', { 'Content-Type': 'text/plain' });
       return serveStatic(req, res, url);
     } catch (err) {
-      const status = err.status && err.status < 500 ? err.status : 500;
+      // `expose` marks a 5xx whose message was written for the parent to read (e.g. "couldn't open the payment page").
+      const status = err.status && (err.status < 500 || err.expose === true) ? err.status : 500;
       if (status === 500) log.error('[server]', err);
-      if (!res.headersSent) send(res, status, { error: status === 500 ? 'Something went wrong. Please try again or email info@youthsportspathway.co.uk.' : err.message });
+      // `code` lets the page react to a specific problem, such as a 1:1 slot that has just been taken.
+      if (!res.headersSent) send(res, status, status === 500 ? { error: 'Something went wrong. Please try again or email info@youthsportspathway.co.uk.' } : { error: err.message, ...(typeof err.code === 'string' ? { code: err.code } : {}) });
     }
   }
 
-  return { handler, db, billing, notify };
+  return { handler, db, billing, bookings, notify };
 }
 
 module.exports = { createApp };

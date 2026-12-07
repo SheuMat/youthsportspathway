@@ -180,6 +180,52 @@ function registrationToParent(v, reference, message) {
   };
 }
 
+function oneToOneLines(v) {
+  const block = v.product.sessions > 1;
+  return [
+    `Booking: ${v.product.name} — ${YSP.formatPrice(v.product.amountPence)}`,
+    `${block ? 'First session' : 'Session'}: ${YSP.formatDate(v.sessionDate)}, ${v.slot.time}`,
+    ...(block ? [`Remaining ${v.product.sessions - 1} sessions: to be arranged between YSP and the parent`] : []),
+    `Venue: ${venue()}`
+  ];
+}
+
+/** paid: true once Stripe has confirmed the card payment; false for a request with no online payment. */
+function oneToOneToYsp(v, reference, paid) {
+  return {
+    subject: `${paid ? 'PAID' : 'Request'} — 1:1 booking ${reference}: ${v.sessionDate} ${v.slot.time}`,
+    text: [
+      `${paid ? 'Paid 1:1 booking' : '1:1 booking request (not paid)'} — ${reference}`,
+      '',
+      ...oneToOneLines(v),
+      '',
+      childBlock(v),
+      '',
+      paid ? 'Paid by card through Stripe. Reply to this email to contact the parent.'
+        : 'Online card payment is not switched on, so NO payment has been taken. Please reply to the parent to confirm the session and arrange payment.'
+    ].join('\n')
+  };
+}
+
+function oneToOneToParent(v, reference, paid) {
+  return {
+    subject: `Your 1:1 ${paid ? 'booking' : 'booking request'} (${reference}) — Youth Sports Pathway`,
+    text: [
+      `Hi ${v.parentName},`,
+      '',
+      paid ? `Thanks — ${v.childName}'s 1:1 is booked and we've received your payment of ${YSP.formatPrice(v.product.amountPence)}.`
+        : `Thanks — we've received your 1:1 booking request for ${v.childName}. No payment has been taken. We'll contact you to confirm the session and arrange payment.`,
+      '',
+      ...oneToOneLines(v).map((l) => l.replace('between YSP and the parent', 'with you directly')),
+      `Reference: ${reference}`,
+      '',
+      'If anything changes, just reply to this email.',
+      '',
+      'Youth Sports Pathway'
+    ].join('\n')
+  };
+}
+
 function enquiryToYsp(v, reference) {
   return {
     subject: `Website enquiry ${reference}: ${v.type}`,
@@ -196,4 +242,4 @@ function enquiryToYsp(v, reference) {
   };
 }
 
-module.exports = { tasterToYsp, tasterToParent, registrationToYsp, registrationToParent, enquiryToYsp, upfrontPaymentRequest, membershipConfirmed };
+module.exports = { tasterToYsp, tasterToParent, registrationToYsp, registrationToParent, enquiryToYsp, upfrontPaymentRequest, membershipConfirmed, oneToOneToYsp, oneToOneToParent };

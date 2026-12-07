@@ -65,6 +65,17 @@
         </ul>
         <span class="btn btn-primary">See Membership Options →</span>
       </a>
+      <a href="#one" class="book-path book-path-one" data-mode="one">
+        <span class="book-path-tag">From £45 · Pay by card</span>
+        <h2>Book a 1:1</h2>
+        <p>One-to-one coaching for ages 5–15. A single session or a block.</p>
+        <ul class="book-path-points">
+          <li>£45 — single session</li>
+          <li>£200 — block of 5 · £385 — block of 10</li>
+          <li>Secure card payment via Stripe</li>
+        </ul>
+        <span class="btn btn-primary">Book a 1:1 →</span>
+      </a>
     </div>
   </section>
 
@@ -242,6 +253,85 @@
         <p style="font-size:0.8rem;margin-top:12px;opacity:0.75;">Next you'll set up your Direct Debit on GoCardless's secure page, then pay any first amount by card on Stripe's secure page. YSP never sees your bank or card details.</p>
       </form>
       <p class="book-switch">Not sure yet? <a href="#taster" data-mode="taster">Book a free taster first</a></p>
+    </div>
+  </section>
+
+  <section class="section book-panel" id="one" data-panel="one" hidden>
+    <div class="container form-narrow">
+      <div class="book-panel-head">
+        <span class="eyebrow">1:1 Coaching</span>
+        <h2>Book a 1:1 Session</h2>
+        <p>One-to-one basketball coaching for ages 5–15 at Ecclesfield School. Each session is one hour.</p>
+      </div>
+      <form id="one-form" class="contact-form" novalidate>
+        <fieldset class="form-fieldset">
+          <legend>1. Single Session or Block</legend>
+          <div class="choice-grid" data-ysp="one-products"></div>
+        </fieldset>
+        <fieldset class="form-fieldset">
+          <legend>2. Day &amp; Time</legend>
+          <div class="choice-grid" data-ysp="one-slots"></div>
+          <div class="form-group" style="margin-top:20px;">
+            <label for="one-date" data-ysp="one-date-label">Date *</label>
+            <select id="one-date" name="sessionDate" required disabled>
+              <option value="">Choose a day and time first</option>
+            </select>
+            <p style="font-size:0.8rem;margin-top:6px;opacity:0.75;" data-ysp="one-date-help">Dates that are already booked are not shown.</p>
+          </div>
+        </fieldset>
+        <fieldset class="form-fieldset">
+          <legend>3. Parent / Guardian</legend>
+          <div class="form-group"><label for="one-parent-name">Full Name *</label><input type="text" id="one-parent-name" name="parentName" required maxlength="120" autocomplete="name" /></div>
+          <div class="form-row">
+            <div class="form-group"><label for="one-parent-email">Email *</label><input type="email" id="one-parent-email" name="parentEmail" required maxlength="200" autocomplete="email" /></div>
+            <div class="form-group"><label for="one-parent-phone">Telephone *</label><input type="tel" id="one-parent-phone" name="parentPhone" required maxlength="30" autocomplete="tel" pattern="[0-9+() \-]{10,20}" /></div>
+          </div>
+        </fieldset>
+        <fieldset class="form-fieldset">
+          <legend>4. Child</legend>
+          <div class="form-row">
+            <div class="form-group"><label for="one-child-name">Child's Full Name *</label><input type="text" id="one-child-name" name="childName" required maxlength="120" /></div>
+            <div class="form-group"><label for="one-child-age">Child's Age *</label><input type="number" id="one-child-age" name="childAge" required min="5" max="15" step="1" inputmode="numeric" /></div>
+          </div>
+        </fieldset>
+        <fieldset class="form-fieldset">
+          <legend>5. Emergency Contact &amp; Medical</legend>
+          <div class="form-row">
+            <div class="form-group"><label for="one-emergency-name">Emergency Contact Name *</label><input type="text" id="one-emergency-name" name="emergencyName" required maxlength="120" /></div>
+            <div class="form-group"><label for="one-emergency-phone">Emergency Contact Telephone *</label><input type="tel" id="one-emergency-phone" name="emergencyPhone" required maxlength="30" pattern="[0-9+() \-]{10,20}" /></div>
+          </div>
+          <div class="form-group">
+            <label for="one-medical-info">Medical conditions, allergies or additional needs</label>
+            <textarea id="one-medical-info" name="medicalInfo" maxlength="2000" placeholder="e.g. asthma (inhaler), allergies, or anything that helps us support your child. Leave blank if none."></textarea>
+          </div>
+        </fieldset>
+        <fieldset class="form-fieldset">
+          <legend>6. Consent</legend>
+          <div class="form-group"><label class="form-check"><input type="checkbox" name="participationConsent" required /> I am the child's parent or legal guardian and I give permission for them to take part in YSP basketball sessions. *</label></div>
+          <div class="form-group"><label class="form-check"><input type="checkbox" name="medicalConsent" required /> In an emergency, I give permission for YSP coaches to give first aid and to seek medical treatment for my child if I cannot be contacted. I have told YSP about any medical conditions above. *</label></div>
+          <div class="form-group">
+            <p style="font-size:0.85rem;margin-bottom:8px;"><strong>Photos and video *</strong> — may YSP use photos or videos of your child taking part on our website and social media?</p>
+            <label class="form-check"><input type="radio" name="photoConsent" value="yes" required /> Yes, I give permission</label>
+            <label class="form-check" style="margin-top:6px;"><input type="radio" name="photoConsent" value="no" required /> No, please do not use images of my child</label>
+          </div>
+        </fieldset>
+        <div class="form-group">
+          <label for="one-notes">Anything else we should know? (optional)</label>
+          <textarea id="one-notes" name="notes" maxlength="2000" placeholder="e.g. what your child would like to work on"></textarea>
+        </div>
+        <div class="summary-box" data-ysp="one-summary" aria-live="polite">
+          <h4>Your Booking</h4>
+          <p>Choose an option, a time and a date to see your booking.</p>
+        </div>
+        <p style="font-size:0.8rem;opacity:0.75;margin-bottom:16px;">We use these details only to manage your booking and contact you about your child's sessions. Information is stored securely and is not shared except with service providers needed to run our programmes. See our <a href="policies.html#privacy" style="color:var(--red);">privacy information</a>.</p>
+        <div class="form-group"><label class="form-check"><input type="checkbox" name="privacyAck" required /> I have read the privacy information and agree to YSP using these details to manage this booking. *</label></div>
+        <div class="form-group"><label class="form-check"><input type="checkbox" name="marketingConsent" /> Optional: I'd like to receive YSP news and updates by email. I can unsubscribe at any time.</label></div>
+        <input type="text" name="website" class="hp-field" tabindex="-1" autocomplete="off" aria-hidden="true" />
+        <p class="form-status" role="status" aria-live="polite"></p>
+        <button type="submit" class="btn btn-primary form-submit">Continue to Secure Card Payment</button>
+        <p style="font-size:0.8rem;margin-top:12px;opacity:0.75;" data-ysp="one-pay-note">You'll be taken to Stripe's secure page to pay by card. YSP never sees your card details. Your slot is held for 30 minutes while you pay.</p>
+      </form>
+      <p class="book-switch">Looking for weekly group sessions? <a href="#join" data-mode="join">See membership options</a></p>
     </div>
   </section>
 

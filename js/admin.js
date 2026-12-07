@@ -166,6 +166,18 @@
       ];
     }).forEach(function (n) { out.appendChild(n); });
 
+    (d.bookings || []).forEach(function (r) {
+      var slot = window.YSP.getOneToOneSlot(r.slot_id);
+      r.when = r.session_date + (slot ? ' ' + slot.day + ' ' + slot.time : ' ' + r.slot_id);
+      r.price = window.YSP.formatPrice(r.amount_pence || 0);
+      r.what = r.sessions > 1 ? 'Block of ' + r.sessions + ' (first session shown)' : 'Single session';
+    });
+    table('1:1 bookings', [['Ref', 'reference'], ['Status', 'status'], ['Booking', 'what'], ['Price', 'price'], ['Session', 'when'], ['Child', 'child_name'], ['Age', 'child_age'], ['Parent', 'parent_name'], ['Email', 'parent_email'], ['Phone', 'parent_phone'], ['Emergency', 'emergency_phone'], ['Medical', 'medical_info'], ['Photos', 'consent_photo'], ['Notes', 'notes'], ['Paid at', 'paid_at']], d.bookings || [], function (r) {
+      if (r.status !== 'paid' && r.status !== 'requested' && r.status !== 'pending_payment') return [];
+      return [el('button', { onclick: act('POST', '/api/admin/bookings/' + r.id + '/cancel', null,
+        'Cancel this booking and free the slot?' + (r.status === 'paid' ? ' This does NOT refund the card payment — refund it in your Stripe dashboard if needed.' : '')) }, ['Cancel'])];
+    }).forEach(function (n) { out.appendChild(n); });
+
     table('Registrations', [['Ref', 'reference'], ['Registration', 'registration_status'], ['Mandate', 'mandate_status'], ['Subscription', 'subscription_status'], ['Last payment', 'payment_status'], ['Membership', 'membership_id'], ['Days', 'days'], ['Child', 'child_name'], ['Age', 'child_age'], ['Parent', 'parent_name'], ['Email', 'parent_email'], ['Phone', 'parent_phone'], ['Existing DD', 'existing_direct_debit'], ['Created', 'created_at']], d.registrations, function (r) {
       var a = [];
       if (r.gc_mandate_id && !r.gc_subscription_id && ['pending_submission', 'submitted', 'active'].indexOf(r.mandate_status) !== -1) {

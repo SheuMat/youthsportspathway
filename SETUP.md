@@ -115,6 +115,25 @@ register form (programme, days, start date, child's date of birth) → estimated
 - Parents who tick "I already pay YSP by Direct Debit" are **not** sent to GoCardless. They are flagged for review so no duplicate mandate is created.
 - The same parent email, child and programme cannot be registered twice while a registration is active or pending.
 
+## 1:1 coaching bookings (Stripe card payment)
+
+Book Now → "Book a 1:1" (`book.html#one`). Prices, slots and how far ahead parents can book are in `js/site-data.js` under `oneToOne`.
+
+```
+parent picks single session / block of 5 / block of 10, a weekly slot and a date
+  → booking saved as 'pending_payment'; the slot is held for 35 minutes
+  → parent pays on Stripe Checkout
+  → checkout.session.completed (Stripe webhook, or the session checked server-side on booking-complete.html) → 'paid', emails sent
+  → not paid in time, or checkout.session.expired → 'expired', the slot is free again
+```
+
+- One child per slot: the database refuses a second booking for the same date and time.
+- A block books the **first** session only. YSP arranges the remaining sessions with the parent directly.
+- Dates closed for the whole site (Admin → closures with no programme chosen) are not offered.
+- If card payments are not ready (no `STRIPE_SECRET_KEY` or no `STRIPE_WEBHOOK_SECRET`), the form still works: the booking is saved as `requested`, nothing is charged, and YSP is emailed to confirm and arrange payment.
+- Admin → "1:1 bookings" lists them. **Cancel** frees the slot; it does **not** refund — refund in the Stripe dashboard.
+- Uses the same Stripe keys and the same webhook endpoint as the upfront membership payment. No extra setup.
+
 ## Email (Resend)
 
 Every booking, membership registration and enquiry is emailed to **info@youthsportspathway.co.uk** (`NOTIFY_TO`). Replying to one of these emails goes straight to the parent. Parents get an acknowledgement email; their replies go to info@.

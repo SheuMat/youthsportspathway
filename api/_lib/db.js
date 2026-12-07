@@ -55,6 +55,25 @@ CREATE TABLE IF NOT EXISTS payments (
   amount_pence INTEGER, charge_date TEXT, status TEXT NOT NULL,
   updated_at ${ts}
 );
+CREATE TABLE IF NOT EXISTS bookings (
+  id ${idType},
+  reference TEXT UNIQUE NOT NULL,
+  public_token TEXT UNIQUE NOT NULL,
+  product_id TEXT NOT NULL, sessions INTEGER NOT NULL, amount_pence INTEGER NOT NULL,
+  slot_id TEXT NOT NULL, session_date TEXT NOT NULL,
+  slot_key TEXT UNIQUE,
+  hold_until TEXT,
+  parent_name TEXT NOT NULL, parent_email TEXT NOT NULL, parent_phone TEXT NOT NULL,
+  child_name TEXT NOT NULL, child_age INTEGER NOT NULL, notes TEXT,
+  emergency_name TEXT, emergency_phone TEXT, medical_info TEXT,
+  consent_participation INTEGER NOT NULL DEFAULT 0, consent_medical INTEGER NOT NULL DEFAULT 0, consent_photo TEXT,
+  marketing_consent INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  stripe_session_id TEXT UNIQUE, stripe_payment_intent TEXT,
+  paid_at TEXT,
+  created_at ${ts},
+  updated_at ${ts}
+);
 CREATE TABLE IF NOT EXISTS webhook_events (
   gc_event_id TEXT PRIMARY KEY,
   resource_type TEXT, action TEXT,

@@ -140,6 +140,22 @@ function registration(b, today = new Date().toISOString().slice(0, 10)) {
   };
 }
 
+/** today: 'YYYY-MM-DD' in the UK (injectable for tests) */
+function oneToOne(b, today = YSP.ukToday()) {
+  const c = new Checker();
+  const product = YSP.getOneToOneProduct(str(b.productId, 30));
+  if (!product) c.fail('productId', 'Please choose a single session or a block.');
+  const slot = YSP.getOneToOneSlot(str(b.slotId, 30));
+  if (!slot) c.fail('slotId', 'Please choose a day and time.');
+  const date = str(b.sessionDate, 10);
+  if (!validIsoDate(date)) c.fail('sessionDate', 'Please choose a date.');
+  else if (slot && !YSP.oneToOneDates(slot.id, today, []).includes(date)) {
+    c.fail('sessionDate', date <= today ? 'Please choose a future date.' : `Please choose a ${slot.day} within the next ${YSP.oneToOne.bookAheadDays / 7} weeks when sessions are running.`);
+  }
+  const pc = parentChild(b, c, YSP.oneToOne);
+  return { c, v: { product, slot, sessionDate: date, ...pc } };
+}
+
 /** Normalised keys used to spot repeat free-taster bookings. */
 function childKey(name) {
   return String(name || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -151,4 +167,4 @@ function phoneKey(phone) {
   return d;
 }
 
-module.exports = { enquiry, taster, registration, str, YSP, childKey, phoneKey };
+module.exports = { enquiry, taster, registration, oneToOne, str, YSP, childKey, phoneKey };
