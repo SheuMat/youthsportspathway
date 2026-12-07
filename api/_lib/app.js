@@ -4,10 +4,14 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const validate = require('./validate');
 const gocardless = require('./gocardless');
+const stripeMod = require('./stripe');
 const billingMod = require('./billing');
+const bookingsMod = require('./bookings');
 const notifyMod = require('./notify');
 const dbMod = require('./db');
 const emails = require('./emails');
+const settingsMod = require('./settings');
+const adminAuthMod = require('./admin-auth');
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -25,13 +29,17 @@ const SECURITY_HEADERS = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
 };
 
-function createApp({ config, db, gc, notify, log = console, now = () => new Date() }) {
+function createApp({ config, db, gc, stripe, notify, log = console, now = () => new Date() }) {
   // db === null means "email-only" mode: submissions are emailed but not stored.
   if (db === undefined) db = dbMod.open(config.databaseUrl || config.databasePath);
   notify = notify || notifyMod.create(config.email, log);
   if (gc === undefined) gc = config.gocardless.enabled && db ? gocardless.client(config.gocardless) : null;
-  const billing = db ? billingMod.create({ db, config, gc, notify, log }) : null;
+  if (stripe === undefined) stripe = config.stripe && config.stripe.enabled && db ? stripeMod.client(config.stripe) : null;
+  const billing = db ? billingMod.create({ db, config, gc, stripe, notify, log, now }) : null;
+  const bookings = db ? bookingsMod.create({ db, config, stripe, notify, log, now }) : null;
   const emailOnly = !db;
+  const settings = settingsMod.create(db, { now: () => now().getTime() });
+  const adminAuth = db ? adminAuthMod.create({ db, config, now }) : null;
   const UNAVAILABLE = 'We couldn\'t send your form just now. Please try again, or email ' + validate.YSP.contact.email + '.';
   const hits = new Map();
 
@@ -62,7 +70,7 @@ function createApp({ config, db, gc, notify, log = console, now = () => new Date
   }
   function rateLimited(req, bucket, max = 10, windowMs = 10 * 60 * 1000) {
     const ip = req.socket.remoteAddress || 'unknown';
-    const key = `${bucket}:${ip}`; const t = Date.now();
+    const key = `${bucket}:${ip}`; const t = now().getTime();
     const list = (hits.get(key) || []).filter((x) => t - x < windowMs);
     list.push(t); hits.set(key, list);
     if (hits.size > 5000) hits.clear();
@@ -73,7 +81,8 @@ function createApp({ config, db, gc, notify, log = console, now = () => new Date
     if (!origin) return true;
     try { return new URL(origin).host === req.headers.host || origin === config.publicBaseUrl; } catch { return false; }
   }
-  function isAdmin(req) {
+  // Legacy shared token: accepted only until the first admin account (with two-step verification) exists.
+  function tokenAdmin(req) {
     if (!config.adminToken) return false;
     const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
     if (!m) return false;
@@ -151,7 +160,7 @@ function createApp({ config, db, gc, notify, log = console, now = () => new Date
   async function postRegistration(req, res) {
     const b = await readJson(req);
     if (b.website) return send(res, 200, { ok: true, reference: 'YSPM-OK', message: 'Thanks.' });
-    const { c, v } = validate.registration(b);
+    const { c, v } = validate.registration(b, now().toISOString().slice(0, 10));
     if (!c.ok) return invalid(res, c);
     if (billing) {
       const out = await billing.register(v);
@@ -173,6 +182,82 @@ function createApp({ config, db, gc, notify, log = console, now = () => new Date
     send(res, 201, { ok: true, status, reference, message });
   }
 
+  async function postStripeWebhook(req, res) {
+    if (!billing || !stripe) return send(res, 503, { error: 'Card payments not configured' });
+    if (!config.stripe.webhookSecret) return send(res, 503, { error: 'Webhooks not configured' });
+    const raw = await readBody(req, MAX_WEBHOOK_BODY);
+    if (!stripeMod.verifySignature(raw, req.headers['stripe-signature'], config.stripe.webhookSecret, Math.floor(now().getTime() / 1000))) {
+      return send(res, 400, { error: 'Invalid signature' });
+    }
+    let ev;
+    try { ev = JSON.parse(raw.toString('utf8')); } catch { return send(res, 400, { error: 'Invalid JSON' }); }
+    // 1:1 bookings label their Stripe objects; everything else is a membership payment.
+    const obj = ev && ev.data && ev.data.object;
+    if (obj && obj.metadata && obj.metadata.ysp_kind === bookingsMod.KIND) return send(res, 200, await bookings.handleStripeWebhook(ev));
+    send(res, 200, await billing.handleStripeWebhook(ev));
+  }
+
+  // ── 1:1 coaching ──
+  async function postOneToOne(req, res) {
+    const b = await readJson(req);
+    if (b.website) return send(res, 200, { ok: true, reference: 'YSP1-OK', message: 'Thanks.' });
+    const { c, v } = validate.oneToOne(b, validate.YSP.ukToday(now()));
+    if (!c.ok) return invalid(res, c);
+    if (bookings) {
+      const out = await bookings.book(v);
+      return send(res, 201, { ok: true, ...out });
+    }
+    // Email-only: nothing is stored, so the slot can't be held and no card payment is taken.
+    const reference = billingMod.newReference('YSP1');
+    const toYsp = emails.oneToOneToYsp(v, reference, false);
+    const delivered = await notify.toYsp(toYsp.subject, toYsp.text, v.parentEmail);
+    if (!delivered) return send(res, 503, { error: UNAVAILABLE });
+    const ack = emails.oneToOneToParent(v, reference, false);
+    await notify.toParent(v.parentEmail, ack.subject, ack.text);
+    send(res, 201, { ok: true, status: 'requested', reference, message: 'Thanks — we\'ve received your 1:1 booking request. No payment has been taken. We\'ll contact you to confirm the session and arrange payment.' });
+  }
+  async function oneToOneRoutes(req, res, url) {
+    if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' }, { Allow: 'GET' });
+    if (url.pathname === '/api/one-to-one/availability') {
+      // What the booking form needs: which slots are gone, and whether card payment is on. Holds no personal data.
+      return send(res, 200, { today: validate.YSP.ukToday(now()), taken: bookings ? await bookings.taken() : [], cardPayments: Boolean(bookings && bookings.cardReady()) });
+    }
+    const st = bookings ? await bookings.publicStatus(String(url.searchParams.get('ref') || '').slice(0, 64)) : null;
+    return st ? send(res, 200, st) : send(res, 404, { error: 'Not found' });
+  }
+
+  // Membership journey helpers used by the Book Now page and the confirmation page.
+  async function membershipRoutes(req, res, url) {
+    const p = url.pathname;
+    if (!billing) return send(res, 404, { error: 'Not found' });
+    const days = (v) => String(v || '').split(',').map((d) => validate.str(d, 12)).filter(Boolean);
+    if (req.method === 'GET' && p === '/api/registrations/start-dates') {
+      return send(res, 200, { dates: billing.startDates({ membershipId: validate.str(url.searchParams.get('membershipId') || '', 30), days: days(url.searchParams.get('days')) }) });
+    }
+    if (req.method === 'GET' && p === '/api/registrations/quote') {
+      return send(res, 200, billing.previewQuote({ membershipId: validate.str(url.searchParams.get('membershipId') || '', 30), days: days(url.searchParams.get('days')), startDate: validate.str(url.searchParams.get('startDate') || '', 10) }));
+    }
+    if (req.method === 'GET' && p === '/api/registrations/status') {
+      const ref = String(url.searchParams.get('ref') || '').slice(0, 64);
+      if (!rateLimited(req, 'status-sync', 60)) await billing.sync(ref).catch((err) => log.warn('[billing] sync failed:', err.message));
+      const st = await billing.publicStatus(ref);
+      return st ? send(res, 200, st) : send(res, 404, { error: 'Not found' });
+    }
+    if (req.method === 'POST' && p === '/api/registrations/resume') {
+      if (!sameOrigin(req)) return send(res, 403, { error: 'Forbidden' });
+      if (rateLimited(req, 'resume', 20)) return send(res, 429, { error: 'Too many attempts. Please wait a few minutes.' });
+      const b = await readJson(req);
+      return send(res, 200, await billing.resumeDirectDebit(validate.str(b.ref || '', 64)));
+    }
+    if (req.method === 'POST' && p === '/api/registrations/checkout') {
+      if (!sameOrigin(req)) return send(res, 403, { error: 'Forbidden' });
+      if (rateLimited(req, 'checkout', 20)) return send(res, 429, { error: 'Too many attempts. Please wait a few minutes.' });
+      const b = await readJson(req);
+      return send(res, 200, await billing.startCheckout(validate.str(b.ref || '', 64)));
+    }
+    return null;
+  }
+
   async function postWebhook(req, res) {
     if (!billing) return send(res, 503, { error: 'Database not configured' });
     if (!config.gocardless.webhookSecret) return send(res, 503, { error: 'Webhooks not configured' });
@@ -187,18 +272,56 @@ function createApp({ config, db, gc, notify, log = console, now = () => new Date
   }
 
   // ── Admin API ──
+  async function adminAuthRoutes(req, res, p) {
+    const ip = req.socket.remoteAddress || 'unknown';
+    if (req.method === 'GET' && p === '/api/admin/auth/state') {
+      const user = await adminAuth.authenticate(req);
+      return send(res, 200, { ...(await adminAuth.state()), signedIn: Boolean(user), user });
+    }
+    if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' });
+    if (!sameOrigin(req)) return send(res, 403, { error: 'Forbidden' });
+    if (p === '/api/admin/auth/logout') {
+      const out = await adminAuth.logout(req);
+      return send(res, 200, { ok: true }, { 'Set-Cookie': out.setCookie });
+    }
+    if (rateLimited(req, 'admin-auth', 10)) return send(res, 429, { error: 'Too many attempts. Please wait 10 minutes.' });
+    const b = await readJson(req);
+    const out = p === '/api/admin/auth/setup' ? await adminAuth.beginSetup(b)
+      : p === '/api/admin/auth/setup/verify' ? await adminAuth.finishSetup(b)
+        : p === '/api/admin/auth/login' ? await adminAuth.login(b, ip)
+          : { status: 404, error: 'Not found' };
+    if (out.error) return send(res, out.status, { error: out.error });
+    if (out.uri) out.qrSvg = await require('qrcode').toString(out.uri, { type: 'svg', margin: 1, width: 200 });
+    const { status, setCookie, ...body } = out;
+    return send(res, status, { ok: true, ...body }, setCookie ? { 'Set-Cookie': setCookie } : {});
+  }
+
   async function admin(req, res, url) {
     if (!db) return send(res, 503, { error: 'Admin needs a database (set DATABASE_URL)' });
-    if (!config.adminToken) return send(res, 503, { error: 'Admin is not configured (set ADMIN_TOKEN)' });
-    if (!isAdmin(req)) return send(res, 401, { error: 'Unauthorised' });
     const p = url.pathname;
+    if (p.startsWith('/api/admin/auth/')) return adminAuthRoutes(req, res, p);
+    let user = await adminAuth.authenticate(req);
+    if (!user && tokenAdmin(req) && !(await adminAuth.anyActiveAdmin())) user = { id: null, email: 'admin-token' };
+    if (!user) return send(res, 401, { error: 'Unauthorised' });
+    if (req.method !== 'GET' && !sameOrigin(req)) return send(res, 403, { error: 'Forbidden' });
+    if (p === '/api/admin/settings') {
+      if (req.method === 'GET') return send(res, 200, { settings: validate.YSP.exportSettings(), defaults: validate.YSP.defaults });
+      if (req.method === 'PUT') {
+        const out = await settings.save((await readJson(req)).settings, user.email);
+        if (out.errors) return send(res, 422, { error: out.errors[0], errors: out.errors });
+        await db.audit('settings', null, 'updated', user.email);
+        return send(res, 200, { ok: true, settings: validate.YSP.exportSettings() });
+      }
+      return send(res, 405, { error: 'Method not allowed' });
+    }
     if (req.method === 'GET' && p === '/api/admin/overview') {
       return send(res, 200, {
         database: db.kind,
         emailProvider: notify.provider,
         gocardless: { enabled: config.gocardless.enabled, environment: config.gocardless.environment, problems: config.gocardless.problems },
-        billing: config.billing,
+        stripe: { enabled: Boolean(stripe), mode: config.stripe.mode, webhookConfigured: config.stripe.webhookConfigured, problems: config.stripe.problems },
         emailConfigured: notify.configured,
+        bookings: await db.all('SELECT id, reference, status, product_id, sessions, amount_pence, slot_id, session_date, parent_name, parent_email, parent_phone, child_name, child_age, emergency_name, emergency_phone, medical_info, consent_photo, notes, paid_at, created_at FROM bookings ORDER BY id DESC LIMIT 300'),
         enquiries: await db.all('SELECT * FROM enquiries ORDER BY id DESC LIMIT 200'),
         tasters: await db.all('SELECT * FROM tasters ORDER BY id DESC LIMIT 200'),
         registrations: await db.all('SELECT id, reference, membership_id, programme_id, days, amount_pence, parent_name, parent_email, parent_phone, child_name, child_age, notes, marketing_consent, existing_direct_debit, registration_status, mandate_status, subscription_status, payment_status, gc_mandate_id, gc_subscription_id, created_at, updated_at FROM registrations ORDER BY id DESC LIMIT 500'),
@@ -220,6 +343,10 @@ function createApp({ config, db, gc, notify, log = console, now = () => new Date
           : `Hi ${t.parent_name},\n\nUnfortunately we can't offer the taster on ${t.day} ${t.preferred_date}. We'll be in touch about another date.\n\nYouth Sports Pathway`);
       }
       return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && (m = /^\/api\/admin\/bookings\/(\d+)\/cancel$/.exec(p))) {
+      const out = await bookings.cancel(Number(m[1]));
+      return send(res, 200, { ok: true, ...out });
     }
     if (req.method === 'POST' && (m = /^\/api\/admin\/registrations\/(\d+)\/(subscribe|cancel|status)$/.exec(p))) {
       const id = Number(m[1]);
@@ -264,13 +391,19 @@ function createApp({ config, db, gc, notify, log = console, now = () => new Date
       if (url.pathname.startsWith('/api/')) {
         if (url.pathname === '/api/webhooks/gocardless' && req.method === 'POST') return await postWebhook(req, res);
         if (url.pathname.startsWith('/api/admin/')) return await admin(req, res, url);
-        if (url.pathname === '/api/health') return send(res, 200, { ok: true, database: db ? db.kind : 'none (email-only)', email: notify.provider, gocardless: config.gocardless.enabled ? config.gocardless.environment : 'disabled', admin: Boolean(config.adminToken) });
-        if (url.pathname === '/api/registrations/status' && req.method === 'GET') {
-          if (!billing) return send(res, 404, { error: 'Not found' });
-          const s = await billing.publicStatus(String(url.searchParams.get('ref') || '').slice(0, 64));
-          return s ? send(res, 200, s) : send(res, 404, { error: 'Not found' });
+        if (db) await settings.load().catch((err) => log.warn('[settings] using defaults:', err.message));
+        if (url.pathname === '/api/settings.js') {
+          return send(res, 200, settings.publicScript(), { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=0, must-revalidate', 'Vercel-CDN-Cache-Control': 'max-age=60, stale-while-revalidate=60' });
         }
-        const routes = { '/api/enquiries': postEnquiry, '/api/tasters': postTaster, '/api/registrations': postRegistration };
+        if (url.pathname === '/api/health') return send(res, 200, { ok: true, database: db ? db.kind : 'none (email-only)', email: notify.provider, gocardless: config.gocardless.enabled ? config.gocardless.environment : 'disabled', admin: db ? ((await adminAuth.anyActiveAdmin()) ? 'accounts' : config.adminToken ? 'setup-available' : 'not-configured') : false });
+        if (url.pathname === '/api/webhooks/stripe' && req.method === 'POST') return await postStripeWebhook(req, res);
+        if (['/api/registrations/start-dates', '/api/registrations/quote', '/api/registrations/status', '/api/registrations/checkout', '/api/registrations/resume'].includes(url.pathname)) {
+          const handled = await membershipRoutes(req, res, url);
+          if (handled !== null) return handled;
+          return send(res, 405, { error: 'Method not allowed' });
+        }
+        if (url.pathname === '/api/one-to-one/availability' || url.pathname === '/api/one-to-one/status') return await oneToOneRoutes(req, res, url);
+        const routes = { '/api/enquiries': postEnquiry, '/api/tasters': postTaster, '/api/registrations': postRegistration, '/api/one-to-one': postOneToOne };
         const fn = routes[url.pathname];
         if (!fn) return send(res, 404, { error: 'Not found' });
         if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' }, { Allow: 'POST' });
@@ -281,13 +414,15 @@ function createApp({ config, db, gc, notify, log = console, now = () => new Date
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', { 'Content-Type': 'text/plain' });
       return serveStatic(req, res, url);
     } catch (err) {
-      const status = err.status && err.status < 500 ? err.status : 500;
+      // `expose` marks a 5xx whose message was written for the parent to read (e.g. "couldn't open the payment page").
+      const status = err.status && (err.status < 500 || err.expose === true) ? err.status : 500;
       if (status === 500) log.error('[server]', err);
-      if (!res.headersSent) send(res, status, { error: status === 500 ? 'Something went wrong. Please try again or email info@youthsportspathway.co.uk.' : err.message });
+      // `code` lets the page react to a specific problem, such as a 1:1 slot that has just been taken.
+      if (!res.headersSent) send(res, status, status === 500 ? { error: 'Something went wrong. Please try again or email info@youthsportspathway.co.uk.' } : { error: err.message, ...(typeof err.code === 'string' ? { code: err.code } : {}) });
     }
   }
 
-  return { handler, db, billing, notify };
+  return { handler, db, billing, bookings, notify };
 }
 
 module.exports = { createApp };

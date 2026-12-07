@@ -55,10 +55,54 @@ CREATE TABLE IF NOT EXISTS payments (
   amount_pence INTEGER, charge_date TEXT, status TEXT NOT NULL,
   updated_at ${ts}
 );
+CREATE TABLE IF NOT EXISTS bookings (
+  id ${idType},
+  reference TEXT UNIQUE NOT NULL,
+  public_token TEXT UNIQUE NOT NULL,
+  product_id TEXT NOT NULL, sessions INTEGER NOT NULL, amount_pence INTEGER NOT NULL,
+  slot_id TEXT NOT NULL, session_date TEXT NOT NULL,
+  slot_key TEXT UNIQUE,
+  hold_until TEXT,
+  parent_name TEXT NOT NULL, parent_email TEXT NOT NULL, parent_phone TEXT NOT NULL,
+  child_name TEXT NOT NULL, child_age INTEGER NOT NULL, notes TEXT,
+  emergency_name TEXT, emergency_phone TEXT, medical_info TEXT,
+  consent_participation INTEGER NOT NULL DEFAULT 0, consent_medical INTEGER NOT NULL DEFAULT 0, consent_photo TEXT,
+  marketing_consent INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  stripe_session_id TEXT UNIQUE, stripe_payment_intent TEXT,
+  paid_at TEXT,
+  created_at ${ts},
+  updated_at ${ts}
+);
 CREATE TABLE IF NOT EXISTS webhook_events (
   gc_event_id TEXT PRIMARY KEY,
   resource_type TEXT, action TEXT,
   received_at ${ts}
+);
+CREATE TABLE IF NOT EXISTS stripe_events (
+  stripe_event_id TEXT PRIMARY KEY,
+  type TEXT,
+  received_at ${ts}
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_by TEXT,
+  updated_at ${ts}
+);
+CREATE TABLE IF NOT EXISTS admin_users (
+  id ${idType},
+  email TEXT UNIQUE NOT NULL, name TEXT,
+  password_hash TEXT NOT NULL, totp_secret TEXT NOT NULL,
+  totp_enabled INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
+  failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until TEXT, last_totp_step INTEGER, last_login_at TEXT,
+  created_at ${ts}
+);
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL,
+  created_at ${ts}
 );
 CREATE TABLE IF NOT EXISTS audit_log (
   id ${idType},
@@ -70,7 +114,12 @@ CREATE TABLE IF NOT EXISTS audit_log (
 // Columns added after the first release. Applied to existing databases on start-up.
 const ADDED_COLUMNS = {
   tasters: ['emergency_name TEXT', 'emergency_phone TEXT', 'medical_info TEXT', 'consent_participation INTEGER NOT NULL DEFAULT 0', 'consent_medical INTEGER NOT NULL DEFAULT 0', 'consent_photo TEXT', 'child_key TEXT', 'parent_phone_key TEXT', 'repeat_flag TEXT'],
-  registrations: ['emergency_name TEXT', 'emergency_phone TEXT', 'medical_info TEXT', 'consent_participation INTEGER NOT NULL DEFAULT 0', 'consent_medical INTEGER NOT NULL DEFAULT 0', 'consent_photo TEXT']
+  registrations: ['emergency_name TEXT', 'emergency_phone TEXT', 'medical_info TEXT', 'consent_participation INTEGER NOT NULL DEFAULT 0', 'consent_medical INTEGER NOT NULL DEFAULT 0', 'consent_photo TEXT',
+    // Membership billing (stage 3). Dates are YYYY-MM-DD; money is integer pence.
+    'child_dob TEXT', 'start_date TEXT', 'first_collection_date TEXT', 'first_collection_estimated INTEGER', 'earliest_charge_date TEXT',
+    'upfront_pence INTEGER', 'upfront_detail TEXT', 'covered_from TEXT', 'covered_to TEXT',
+    "upfront_status TEXT NOT NULL DEFAULT 'none'", 'upfront_error TEXT', 'upfront_paid_at TEXT', 'checkout_attempts INTEGER NOT NULL DEFAULT 0',
+    'stripe_checkout_session_id TEXT', 'stripe_payment_intent_id TEXT', 'stripe_customer_id TEXT', 'activated_at TEXT']
 };
 
 function withAudit(db) {

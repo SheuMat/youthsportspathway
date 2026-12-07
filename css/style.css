@@ -1411,7 +1411,7 @@ p  { font-size: 1rem; color: inherit; opacity: 0.85; }
 /* ===== Book Now hub ===== */
 .book-hero { padding-bottom: 120px; }
 .book-paths { margin-top: -80px; position: relative; z-index: 2; padding-bottom: 24px; }
-.book-paths-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.book-paths-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
 .book-path {
   display: flex; flex-direction: column; align-items: flex-start; gap: 12px;
   padding: 40px 36px; border-radius: 12px; text-decoration: none;
@@ -1420,7 +1420,7 @@ p  { font-size: 1rem; color: inherit; opacity: 0.85; }
 }
 .book-path:hover { transform: translateY(-4px); box-shadow: 0 28px 70px rgba(0,0,0,0.24); }
 .book-path:focus-visible { outline-color: var(--red); }
-.book-path h2 { font-size: clamp(2rem, 4vw, 2.8rem); line-height: 1; margin: 0; }
+.book-path h2 { font-size: clamp(1.8rem, 2.7vw, 2.3rem); line-height: 1; margin: 0; }
 .book-path p { font-size: 1rem; margin: 0; max-width: 420px; }
 .book-path .btn { margin-top: auto; }
 .book-path-taster { background: var(--red); color: var(--white); }
@@ -1441,6 +1441,16 @@ p  { font-size: 1rem; color: inherit; opacity: 0.85; }
 .book-path-taster .book-path-points li { color: rgba(255,255,255,0.92); }
 .book-path-join .book-path-points li { color: rgba(255,255,255,0.8); }
 .book-path-join .book-path-points li::before { color: var(--red); }
+.book-path-one { background: var(--white); color: var(--dark); border: 1px solid #e4e4e4; }
+.book-path-one h2 { color: var(--dark); }
+.book-path-one p, .book-path-one .book-path-points li { color: #444; }
+.book-path-one .book-path-tag { background: var(--dark); }
+.book-path-one .book-path-points li::before { color: var(--red); }
+.book-path-one.is-active { outline-color: var(--red); }
+@media (max-width: 1100px) {
+  .book-paths-grid { grid-template-columns: 1fr; }
+  .book-path { padding: 32px 28px; }
+}
 
 .book-panel[hidden], [data-join-form][hidden] { display: none !important; }
 .book-panel-head { margin-bottom: 28px; }

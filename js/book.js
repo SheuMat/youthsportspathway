@@ -5,6 +5,8 @@
   if (!Y) return;
   var params = new URLSearchParams(location.search);
   var panels = { taster: document.querySelector('[data-panel="taster"]'), join: document.querySelector('[data-panel="join"]') };
+  var onePanel = document.querySelector('[data-panel="one"]');
+  if (onePanel) panels.one = onePanel;
   var joinForm = document.querySelector('[data-join-form]');
   var chosen = document.querySelector('[data-ysp="plan-chosen"]');
   var plansBox = document.querySelector('[data-ysp="plans"]');
@@ -53,7 +55,7 @@
     var q = new URLSearchParams(location.search);
     q.set('mode', mode);
     if (membership) q.set('membership', membership); else q.delete('membership');
-    if (mode === 'taster') q.delete('membership');
+    if (mode !== 'join') q.delete('membership');
     history.replaceState(null, '', location.pathname + '?' + q.toString() + '#' + mode);
   }
   function showMode(mode, opts) {
@@ -83,7 +85,7 @@
 
   document.addEventListener('click', function (e) {
     var modeLink = e.target.closest('[data-mode]');
-    if (modeLink) { e.preventDefault(); showMode(modeLink.getAttribute('data-mode')); return; }
+    if (modeLink && panels[modeLink.getAttribute('data-mode')]) { e.preventDefault(); showMode(modeLink.getAttribute('data-mode')); return; }
     var plan = e.target.closest('.plan-option');
     if (plan) { choosePlan(plan.getAttribute('data-membership')); return; }
     if (e.target.closest('[data-change-plan]')) { e.preventDefault(); scrollTo(plansBox); }
@@ -96,9 +98,11 @@
   });
 
   // ── Initial state from the URL ──
-  var mode = params.get('mode') || (location.hash === '#join' ? 'join' : location.hash === '#taster' ? 'taster' : '');
+  var mode = params.get('mode') || (location.hash === '#join' ? 'join' : location.hash === '#taster' ? 'taster' : location.hash === '#one' ? 'one' : '');
   var membership = params.get('membership');
-  if (membership && Y.getMembership(membership)) {
+  if (mode === 'one' && panels.one) {
+    showMode('one', { keepUrl: true });
+  } else if (membership && Y.getMembership(membership)) {
     choosePlan(membership);
   } else if (mode === 'join') {
     var prog = params.get('programme');
