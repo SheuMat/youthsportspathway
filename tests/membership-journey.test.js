@@ -150,7 +150,7 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
     const d = await get(s, '/api/registrations/start-dates?membershipId=grassroots-1&days=Monday');
     assert.deepEqual(d.body.dates, ['2026-11-16', '2026-11-23', '2026-11-30', '2026-12-07']);
     const q = await get(s, '/api/registrations/quote?membershipId=grassroots-1&days=Monday&startDate=2026-11-23');
-    assert.equal(q.body.upfrontPence, 1500);
+    assert.equal(q.body.upfrontPence, 1200);
     assert.equal(q.body.firstCollectionDate, '2026-12-01');
     assert.equal(q.body.firstCollectionEstimated, true);
     assert.equal(q.body.monthlyPence, 3000);
@@ -168,7 +168,7 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
   test('mid-month: Direct Debit set up, then card payment due for the rest of November', async () => {
     const { res, row } = await register(s, { startDate: '2026-11-16' });
     assert.match(res.authorisationUrl, /^https:\/\/pay-sandbox\.gocardless\.com\//);
-    assert.equal(row.upfront_pence, 2250, 'estimate stored: 3 Mondays left, 3 of 4');
+    assert.equal(row.upfront_pence, 1800, 'estimate stored: 3 of 5 Mondays');
     assert.equal(row.first_collection_estimated, 1);
     const cur = await authorise(s, row, 'GC-1');
     assert.equal(cur.registration_status, 'awaiting_upfront_payment');
@@ -177,7 +177,7 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
     assert.equal(cur.upfront_status, 'pending');
     assert.equal(subCalls(s).length, 0, 'no subscription before the card payment');
     const mail = s.sent.find((m) => m.to === 'sam@example.com' && /Complete/.test(m.subject));
-    assert.match(mail.text, /£22\.50/);
+    assert.match(mail.text, /£18\.00/);
     assert.match(mail.text, /register-complete\.html\?ref=/);
     const st = await status(s, cur);
     assert.equal(st.stage, 'payment_due');
@@ -189,11 +189,11 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
     const a = await post(s, '/api/registrations/checkout', { ref: paid.public_token });
     assert.match(a.body.url, /^https:\/\/checkout\.stripe\.com\//);
     const create = s.stMock.calls.find((c) => c.path === '/v1/checkout/sessions');
-    assert.equal(create.params['line_items[0][price_data][unit_amount]'], '2250');
+    assert.equal(create.params['line_items[0][price_data][unit_amount]'], '1800');
     assert.equal(create.params['line_items[0][price_data][currency]'], 'gbp');
     assert.equal(create.params.mode, 'payment');
     assert.match(create.params.success_url, /register-complete\.html\?ref=.*&paid=1$/);
-    assert.match(create.headers['Idempotency-Key'], /^ysp-checkout-YSPM-.+-1-2250$/);
+    assert.match(create.headers['Idempotency-Key'], /^ysp-checkout-YSPM-.+-1-1800$/);
     const b = await post(s, '/api/registrations/checkout', { ref: paid.public_token });
     assert.equal(b.body.url, a.body.url);
     assert.equal(s.stMock.calls.filter((c) => c.method === 'POST' && c.path === '/v1/checkout/sessions').length, 1);
@@ -233,7 +233,7 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
       [subs[0].body.subscriptions.amount, subs[0].body.subscriptions.day_of_month, subs[0].body.subscriptions.start_date, subs[0].body.subscriptions.interval_unit],
       [3000, 1, '2026-12-01', 'monthly']);
     const mail = s.sent.find((m) => m.to === 'sam@example.com' && /confirmed/.test(m.subject));
-    for (const want of [/Player: Alex Parent/, /Grassroots Basketball/, /Mondays, 5:00pm/, /£30\.00 a month/, /£22\.50 paid by card/, /Tuesday, 1 December 2026/, /info@youthsportspathway\.co\.uk/]) assert.match(mail.text, want);
+    for (const want of [/Player: Alex Parent/, /Grassroots Basketball/, /Mondays, 5:00pm/, /£30\.00 a month/, /£18\.00 paid by card/, /Tuesday, 1 December 2026/, /info@youthsportspathway\.co\.uk/]) assert.match(mail.text, want);
     assert.equal((await status(s, cur)).stage, 'active');
   });
 
@@ -256,7 +256,7 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
     s.stMock.sessions[firstId].status = 'expired';
     const second = await post(s, '/api/registrations/checkout', { ref: cur.public_token });
     assert.notEqual(second.body.url, first.body.url);
-    assert.match(s.stMock.calls.filter((c) => c.path === '/v1/checkout/sessions').at(-1).headers['Idempotency-Key'], /-2-1500$/);
+    assert.match(s.stMock.calls.filter((c) => c.path === '/v1/checkout/sessions').at(-1).headers['Idempotency-Key'], /-2-1200$/);
   });
 
   test('paying is confirmed even if the webhook is late (server checks the session with Stripe)', async () => {
@@ -272,16 +272,16 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
   test('the amount is recalculated if the first Direct Debit moves before the parent pays', async () => {
     const { row } = await register(s, { childName: 'Dee', startDate: '2026-11-16' });
     let cur = await authorise(s, row, 'GC-4');
-    assert.equal(cur.upfront_pence, 2250);
+    assert.equal(cur.upfront_pence, 1800);
     s.gcMock.state.npcd[cur.gc_mandate_id] = '2026-12-02'; // 1 December no longer possible
     const r = await post(s, '/api/registrations/checkout', { ref: cur.public_token });
     assert.deepEqual(r.body, { changed: true });
     cur = await s.db.get('SELECT * FROM registrations WHERE id = ?', row.id);
     assert.equal(cur.first_collection_date, '2027-01-01');
-    assert.equal(cur.upfront_pence, 2250 + 3000, 'December now paid upfront too');
+    assert.equal(cur.upfront_pence, 1800 + 3000, 'December now paid upfront too');
     const again = await post(s, '/api/registrations/checkout', { ref: cur.public_token });
     assert.ok(again.body.url);
-    assert.equal(s.stMock.calls.filter((c) => c.path === '/v1/checkout/sessions').at(-1).params['line_items[0][price_data][unit_amount]'], '5250');
+    assert.equal(s.stMock.calls.filter((c) => c.path === '/v1/checkout/sessions').at(-1).params['line_items[0][price_data][unit_amount]'], '4800');
   });
 
   test('a parent who left GoCardless early can resume the same Direct Debit request', async () => {
@@ -301,7 +301,7 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
     s.gcMock.state.brStatus[row.gc_billing_request_id] = 'fulfilled';
     const st = await status(s, row);
     assert.equal(st.stage, 'payment_due');
-    assert.equal(st.upfrontPence, 1500);
+    assert.equal(st.upfrontPence, 1200);
   });
 
   test('a cancelled Direct Debit stops the journey and no card payment can start', async () => {
@@ -358,11 +358,11 @@ describe('registering near the end of the month (today = Thu 26 Nov 2026)', () =
   test('1 December is too soon, so the card covers the rest of November and all of December', async () => {
     const q = await get(s, '/api/registrations/quote?membershipId=grassroots-2&startDate=2026-11-27');
     assert.equal(q.body.firstCollectionDate, '2027-01-01');
-    assert.equal(q.body.upfrontPence, 4375);
+    assert.equal(q.body.upfrontPence, 4236);
     const { row } = await register(s, { membershipId: 'grassroots-2', days: ['Monday', 'Friday'], startDate: '2026-11-27' });
     s.gcMock.state.defaultNpcd = '2026-12-04';
     const cur = await authorise(s, row, 'GC-N1');
-    assert.equal(cur.upfront_pence, 4375);
+    assert.equal(cur.upfront_pence, 4236);
     assert.equal(cur.covered_to, '2026-12-31');
     const co = await post(s, '/api/registrations/checkout', { ref: cur.public_token });
     const session = s.stMock.pay(co.body.url.split('/').pop());

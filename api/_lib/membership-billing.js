@@ -8,8 +8,8 @@
  *    and the earliest date GoCardless can collect (estimated, then replaced by the mandate's real
  *    next_possible_charge_date before the parent pays by card).
  *  - Every month from the start date up to the first Direct Debit month is paid upfront by card:
- *    each month by the same rule as the monthly Direct Debit (see monthlyCharge), counting only the
- *    sessions from the start date: full price for 4 or more (8 on two a week), price × sessions ÷ 4 (or 8) below.
+ *    each month's cost is what the Direct Debit would take for it (see monthlyCharge), divided by the
+ *    sessions running that month, times the sessions from the start date. A whole month costs the same as its Direct Debit.
  *    Sessions are the membership's weekly days on the programme calendar, minus closures.
  *  - Amounts are rounded down to the penny. Upfront totals below the card minimum are waived.
  */
@@ -153,10 +153,10 @@ function calculateUpfront({ membershipId, days = [], startDate, firstCollectionD
     const all = sessionsInMonth(membership.programmeId, weekdays, key, closures);
     const covered = all.filter((d) => d >= startDate);
     const fullMonth = startDate <= firstOfMonth(key);
-    // Same rule as the monthly Direct Debit: full price for the minimum (4 or 8) or more, pro rata below it.
-    const amountPence = covered.length >= minimumSessions
-      ? price
-      : roundPence(price * covered.length, minimumSessions, rules.rounding);
+    // The month's cost (what the Direct Debit would take: full price for 4/8 or more sessions, pro rata below)
+    // shared equally across the sessions running that month; the joiner pays for the ones from their start date.
+    // month cost × covered ÷ all  ==  price × covered ÷ max(all, minimum), done in one step to avoid double rounding.
+    const amountPence = roundPence(price * covered.length, Math.max(all.length, minimumSessions), rules.rounding);
     lines.push({
       month: key,
       fullMonth,

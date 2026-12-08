@@ -43,7 +43,7 @@ describe('first Direct Debit date', () => {
     const q = B.quote({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-11-23', today: '2026-11-17', earliestChargeDate: '2026-12-02' });
     assert.equal(q.firstCollectionEstimated, false);
     assert.equal(q.firstCollectionDate, '2027-01-01');
-    assert.deepEqual(q.lines.map((l) => [l.month, l.amountPence]), [['2026-11', 1500], ['2026-12', 3000]]);
+    assert.deepEqual(q.lines.map((l) => [l.month, l.amountPence]), [['2026-11', 1200], ['2026-12', 3000]]);
   });
 
   test('never collects before the membership starts', () => {
@@ -51,18 +51,18 @@ describe('first Direct Debit date', () => {
   });
 });
 
-describe('upfront payment (same 4-or-8 rule as the monthly Direct Debit)', () => {
-  test('A: mid-month, one session a week: 2 Mondays left = £15.00', () => {
+describe('upfront payment (each month costed, then shared across the sessions running that month)', () => {
+  test('A: mid-month, one session a week: 2 of 5 Mondays = £12.00', () => {
     const q = B.quote({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-11-23', today: '2026-11-17' });
-    assert.equal(q.totalPence, 1500);
+    assert.equal(q.totalPence, 1200);
     assert.deepEqual(q.lines[0].coveredSessionDates, ['2026-11-23', '2026-11-30']);
   });
 
-  test('B: near month end, two a week, 1st too close: £12.50 + a five-session December £31.25 = £43.75', () => {
+  test('B: near month end, two a week, 1st too close: £11.11 + a five-session December £31.25 = £42.36', () => {
     const q = B.quote({ membershipId: 'grassroots-2', startDate: '2026-11-27', today: '2026-11-26', closures: XMAS });
     assert.deepEqual(q.lines.map((l) => [l.month, l.sessionsCovered, l.sessionsInMonth, l.amountPence]),
-      [['2026-11', 2, 9, 1250], ['2026-12', 5, 5, 3125]]);
-    assert.equal(pounds(q.totalPence), '43.75');
+      [['2026-11', 2, 9, 1111], ['2026-12', 5, 5, 3125]]);
+    assert.equal(pounds(q.totalPence), '42.36');
     assert.equal(q.coveredTo, '2026-12-31');
   });
 
@@ -86,31 +86,33 @@ describe('upfront payment (same 4-or-8 rule as the monthly Direct Debit)', () =>
     assert.equal(q.coveredFrom, null);
   });
 
-  test('five-session month: 3 left is 3 of 4, and 4 left is the full price', () => {
+  test('five-session month is shared over five', () => {
     const three = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2027-03-15', firstCollectionDate: '2027-04-01' });
-    assert.deepEqual([three.lines[0].sessionsCovered, three.lines[0].sessionsInMonth, three.totalPence], [3, 5, 2250]);
+    assert.deepEqual([three.lines[0].sessionsCovered, three.lines[0].sessionsInMonth, three.totalPence], [3, 5, 1800]);
     const four = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2027-03-08', firstCollectionDate: '2027-04-01' });
-    assert.deepEqual([four.lines[0].sessionsCovered, four.totalPence], [4, 3000]);
+    assert.deepEqual([four.lines[0].sessionsCovered, four.totalPence], [4, 2400]);
   });
 
-  test('a joiner pays what a member pays for the same sessions in a closure month', () => {
+  test('closure month: the reduced month cost is what gets shared, so a joiner never pays more than a member', () => {
     const joiner = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-12-07', firstCollectionDate: '2027-01-01', closures: XMAS });
     const member = B.monthlyCharge({ membershipId: 'grassroots-1', days: ['Monday'], month: '2026-12', closures: XMAS });
     assert.equal(joiner.totalPence, 1500);
     assert.equal(joiner.totalPence, member.amountPence);
+    const late = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-12-14', firstCollectionDate: '2027-01-01', closures: XMAS });
+    assert.equal(late.totalPence, 750, '£15 month, 1 of 2 sessions');
   });
 
   test('rounds down to the penny using integer maths', () => {
     const q = B.calculateUpfront({ membershipId: 'grassroots-2', startDate: '2026-11-30', firstCollectionDate: '2026-12-01' });
     assert.deepEqual([q.lines[0].sessionsCovered, q.lines[0].sessionsInMonth], [1, 9]);
-    assert.equal(q.totalPence, 625, '£50 × 1/8');
+    assert.equal(q.totalPence, 555, '£50 × 1/9 = £5.555… -> £5.55');
     const odd = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-11-30', firstCollectionDate: '2026-12-01', monthlyPricePence: 3333 });
-    assert.equal(odd.totalPence, 833, '£33.33 × 1/4 = £8.3325 -> £8.33');
+    assert.equal(odd.totalPence, 666, '£33.33 × 1/5 = £6.666 -> £6.66');
   });
 
   test('waives totals below the card minimum', () => {
     const q = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-11-30', firstCollectionDate: '2026-12-01', monthlyPricePence: 100 });
-    assert.equal(q.calculatedPence, 25);
+    assert.equal(q.calculatedPence, 20);
     assert.equal(q.waived, true);
     assert.equal(q.totalPence, 0);
   });
@@ -123,7 +125,7 @@ describe('upfront payment (same 4-or-8 rule as the monthly Direct Debit)', () =>
 
   test('a changed plan price is used when given (admin-configured prices)', () => {
     const q = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-11-23', firstCollectionDate: '2026-12-01', monthlyPricePence: 3500 });
-    assert.equal(q.totalPence, 1750);
+    assert.equal(q.totalPence, 1400);
   });
 });
 
