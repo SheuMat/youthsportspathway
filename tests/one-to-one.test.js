@@ -116,12 +116,16 @@ describe('1:1 prices, slots and dates', () => {
       assert.ok(dates.includes('2026-11-30'));
     } finally { YSP.closures.splice(-2, 2); }
   });
-  test('Christmas Day 2026 is closed for 1:1s; the Fridays either side are not', () => {
+  test('days with no hall booked are closed for 1:1s; the weeks around them are not', () => {
+    const offered = (slot, today) => YSP.oneToOneDates(slot, today, []);
     for (const slot of ['fri-1700', 'fri-1800']) {
-      const dates = YSP.oneToOneDates(slot, '2026-12-08', []);
-      assert.ok(!dates.includes('2026-12-25'));
-      assert.ok(dates.includes('2026-12-18') && dates.includes('2027-01-01'));
+      assert.deepEqual(offered(slot, '2026-12-08').slice(0, 4), ['2026-12-11', '2026-12-18', '2027-01-08', '2027-01-15']);
     }
+    assert.deepEqual(offered('mon-1700', '2026-12-08').slice(0, 3), ['2026-12-14', '2027-01-04', '2027-01-11']);
+    assert.deepEqual(offered('thu-1800', '2026-12-08'), ['2026-12-10', '2027-01-07', '2027-01-21'], 'eight weeks ahead, minus five Thursdays with no hall');
+    assert.deepEqual(offered('thu-1800', '2027-03-08').slice(0, 3), ['2027-03-18', '2027-04-01', '2027-04-08']);
+    assert.ok(!offered('mon-1700', '2027-03-08').includes('2027-03-15') && !offered('mon-1700', '2027-04-01').includes('2027-04-26'));
+    assert.ok(YSP.oneToOne.closedDates.every((d) => ['Monday', 'Thursday', 'Friday'].includes(YSP.weekdayOf(d))), 'every closed date is a 1:1 day');
   });
   test('UK date is used even when UTC is still on the previous day', () => {
     assert.equal(YSP.ukToday(new Date('2026-06-30T23:30:00Z')), '2026-07-01');
@@ -339,13 +343,13 @@ describe('using up a block', () => {
       await stripeWebhook(s, 'evt_use', 'checkout.session.completed', s.stMock.pay(row.stripe_session_id));
       const ref = row.public_token;
       const book = (slotId, sessionDate) => post(s, '/api/one-to-one/block/book', { ref, slotId, sessionDate });
-      const picks = [['mon-1700', '2026-11-16'], ['thu-1800', '2026-11-12'], ['fri-1700', '2026-11-13'], ['mon-1700', '2026-11-30'], ['mon-1700', '2026-12-21']];
+      const picks = [['mon-1700', '2026-11-16'], ['thu-1800', '2026-11-12'], ['fri-1700', '2026-11-13'], ['mon-1700', '2026-11-30'], ['mon-1700', '2026-12-14']];
       for (const [i, p] of picks.entries()) {
         const x = await book(...p);
         assert.deepEqual([x.status, x.body.left], [201, 4 - i], JSON.stringify(x.body));
         s.clock.now = new Date(s.clock.now.getTime() + 3 * 86400000 * (i === 2 ? 1 : 0)); // some booked days later
       }
-      assert.match(mail(s, 'sam@example.com', /^1:1 session booked: Monday 21 December 2026/)[0].text, /That was the last session in your block/);
+      assert.match(mail(s, 'sam@example.com', /^1:1 session booked: Monday 14 December 2026/)[0].text, /That was the last session in your block/);
       const sixth = await book('fri-1800', '2026-11-20');
       assert.deepEqual([sixth.status, sixth.body.code], [409, 'no_sessions_left']);
       assert.ok(!(await taken(s)).includes('2026-11-20|fri-1800'), 'a refused booking holds no slot');
@@ -354,7 +358,7 @@ describe('using up a block', () => {
       assert.deepEqual(b.sessions.map((x) => x.past), [true, false, false, false, false], 'by Friday 13th, Thursday 12th has gone');
 
       // YSP cancels one: it goes back into the block and the parent picks another time.
-      const last = await s.db.get('SELECT id FROM bookings WHERE block_id = ? AND session_date = ?', row.id, '2026-12-21');
+      const last = await s.db.get('SELECT id FROM bookings WHERE block_id = ? AND session_date = ?', row.id, '2026-12-14');
       await post(s, `/api/admin/bookings/${last.id}/cancel`, {}, auth);
       b = (await get(s, '/api/one-to-one/block?ref=' + ref)).body;
       assert.deepEqual([b.canBook, b.left], [true, 1]);

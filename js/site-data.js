@@ -85,7 +85,11 @@
     // How far ahead a session can be booked.
     bookAheadDays: 56,
     // Days with no 1:1 coaching (YYYY-MM-DD). These do not affect group sessions or membership prices.
-    closedDates: ['2026-12-25'],
+    // From the hall bookings at Ecclesfield School (EDU Lettings), checked 8 December 2026 up to 31 August 2027.
+    closedDates: [
+      '2026-12-17', '2026-12-21', '2026-12-24', '2026-12-25', '2026-12-28', '2026-12-31', '2027-01-01',
+      '2027-01-14', '2027-01-28', '2027-03-11', '2027-03-15', '2027-03-25', '2027-04-22', '2027-04-26'
+    ],
     slots: [
       { id: 'mon-1700', day: 'Monday', start: '17:00', end: '18:00', time: '5:00pm – 6:00pm' },
       { id: 'thu-1800', day: 'Thursday', start: '18:00', end: '19:00', time: '6:00pm – 7:00pm' },
