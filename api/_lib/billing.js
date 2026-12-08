@@ -7,7 +7,8 @@
 //   3. upfront > £0        -> startCheckout(): Stripe-hosted card payment for the months before the first Direct Debit
 //   4. card payment paid   -> (Stripe webhook, or a server-side check of the session) activate()
 //      upfront = £0        -> activate() straight away
-//   5. activate()          -> GoCardless subscription on the 1st, starting at the first collection date; confirmation email
+//   5. activate()          -> membership active; confirmation email. Each month's Direct Debit is then sent from
+//                             the admin page (monthly-collection.js), because the amount varies with the sessions running.
 // A registration is only 'active' once the mandate exists AND the upfront payment is paid or not required.
 const crypto = require('node:crypto');
 const emails = require('./emails');
@@ -22,7 +23,7 @@ function newReference(prefix) {
   return `${prefix}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
-function create({ db, config, gc, stripe = null, notify, log = console, now = () => new Date() }) {
+function create({ db, config, gc, stripe = null, monthly = null, notify, log = console, now = () => new Date() }) {
   const COLS = ['id', 'public_token', 'gc_billing_request_id', 'gc_mandate_id', 'gc_subscription_id', 'stripe_checkout_session_id', 'reference'];
   const byId = (id) => db.get('SELECT * FROM registrations WHERE id = ?', id);
   const by = (col, val) => {
@@ -209,13 +210,17 @@ function create({ db, config, gc, stripe = null, notify, log = console, now = ()
     }
   }
 
-  /** Create the monthly subscription (once) and mark the membership active. */
+  /**
+   * Mark the membership active (once). No GoCardless subscription is created: the amount varies with the
+   * sessions running each month, so each month's payment is sent from the admin page (monthly-collection.js).
+   */
   async function activate(id) {
     const r = await byId(id);
     if (!r) throw Object.assign(new Error('Registration not found'), { status: 404 });
-    if (r.gc_subscription_id) return { already: true, id: r.gc_subscription_id };
+    if (r.registration_status === 'active' || r.gc_subscription_id) return { already: true };
+    if (['cancelled', 'rejected'].includes(r.registration_status)) throw Object.assign(new Error(`This registration is ${r.registration_status}`), { status: 409 });
     if (!r.gc_mandate_id) throw Object.assign(new Error('No mandate for this registration yet'), { status: 409 });
-    if (!MANDATE_USABLE.includes(r.mandate_status)) throw Object.assign(new Error(`Mandate is ${r.mandate_status}; cannot create subscription`), { status: 409 });
+    if (!MANDATE_USABLE.includes(r.mandate_status)) throw Object.assign(new Error(`Direct Debit is ${r.mandate_status}; the membership cannot be made active`), { status: 409 });
     const m = YSP.getMembership(r.membership_id);
     let start = r.first_collection_date;
     const mandate = await gc.getMandate(r.gc_mandate_id);
@@ -227,33 +232,35 @@ function create({ db, config, gc, stripe = null, notify, log = console, now = ()
       if (start) await notify.toYsp(`Coverage gap: ${r.reference}`, `${r.child_name}'s first Direct Debit had to move from ${start} to ${next}. The month(s) in between are not covered by the card payment: please collect them separately.`);
       start = next;
     }
-    const params = {
-      amount: r.amount_pence, currency: 'GBP', interval_unit: 'monthly', day_of_month: 1, start_date: start,
-      name: `YSP ${m ? m.name : r.membership_id}`.slice(0, 255),
-      metadata: { ysp_reference: r.reference },
-      links: { mandate: r.gc_mandate_id }
-    };
-    const sub = await gc.createSubscription(params, `ysp-sub-${r.reference}`);
     await update(r.id, {
-      gc_subscription_id: sub.id, subscription_status: sub.status === 'active' ? 'active' : sub.status,
+      subscription_status: 'monthly',
       registration_status: 'active', first_collection_date: start, first_collection_estimated: 0, activated_at: now().toISOString()
     }, 'activated');
     const done = await byId(r.id);
     const mail = emails.membershipConfirmed(done, m);
     await notify.toParent(done.parent_email, mail.subject, mail.text);
-    await notify.toYsp(`Membership active: ${done.reference}`, `${done.child_name} — ${m ? m.name : done.membership_id}, starting ${done.start_date}. Upfront: ${done.upfront_status === 'paid' ? '£' + ((done.upfront_pence || 0) / 100).toFixed(2) + ' paid by card' : 'none'}. First Direct Debit ${start}.`, done.parent_email);
-    return { id: sub.id };
+    await notify.toYsp(`Membership active: ${done.reference}`, `${done.child_name} — ${m ? m.name : done.membership_id}, starting ${done.start_date}. Upfront: ${done.upfront_status === 'paid' ? '£' + ((done.upfront_pence || 0) / 100).toFixed(2) + ' paid by card' : 'none'}. First Direct Debit from ${start}: send it from the admin page, Monthly Direct Debit.`, done.parent_email);
+    return { activated: true };
   }
 
-  /** Admin fallback: create the subscription for a registration with a usable mandate. */
+  /** Admin fallback: make a registration with a usable mandate active without waiting for the card payment. */
   async function createSubscription(id) { return activate(id); }
 
+  /**
+   * Admin: end a membership, so it drops off the monthly list. Payments already sent are not recalled and the
+   * Direct Debit instruction itself stays with GoCardless. An old fixed subscription, if there is one, is cancelled.
+   */
   async function cancelSubscription(id) {
     const r = await byId(id);
-    if (!r || !r.gc_subscription_id) throw Object.assign(new Error('No subscription for this registration'), { status: 404 });
-    const sub = await gc.cancelSubscription(r.gc_subscription_id);
-    await update(id, { subscription_status: sub.status || 'cancelled', registration_status: 'cancelled' }, 'subscription_cancelled_by_admin');
-    return { status: sub.status };
+    if (!r) throw Object.assign(new Error('Registration not found'), { status: 404 });
+    if (r.gc_subscription_id) {
+      const sub = await gc.cancelSubscription(r.gc_subscription_id);
+      await update(id, { subscription_status: sub.status || 'cancelled', registration_status: 'cancelled' }, 'subscription_cancelled_by_admin');
+      return { status: sub.status };
+    }
+    if (r.registration_status !== 'active') throw Object.assign(new Error('This membership is not active'), { status: 409 });
+    await update(id, { subscription_status: 'cancelled', registration_status: 'cancelled' }, 'membership_cancelled_by_admin');
+    return { status: 'cancelled' };
   }
 
   /** Parent left GoCardless before finishing: open a new hosted flow for the same billing request (never a second mandate). */
@@ -516,6 +523,7 @@ function create({ db, config, gc, stripe = null, notify, log = console, now = ()
         await db.run(`INSERT INTO payments (gc_payment_id, registration_id, amount_pence, charge_date, status) VALUES (?, ?, ?, ?, ?)
           ON CONFLICT(gc_payment_id) DO UPDATE SET status = excluded.status, charge_date = excluded.charge_date, updated_at = CURRENT_TIMESTAMP`,
           p.id, r ? r.id : null, p.amount ?? null, p.charge_date ?? null, p.status);
+        if (monthly) await monthly.onPayment(p);
         if (!r) return;
         await update(r.id, { payment_status: p.status }, `payment_${ev.action}`);
         if (PAYMENT_FAILED.has(p.status)) {

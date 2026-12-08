@@ -127,13 +127,14 @@
   function showDashboard() {
     out.innerHTML = '';
     var tabs = el('div', { class: 'tabs', role: 'group', 'aria-label': 'Admin sections' });
-    [['submissions', 'Submissions'], ['settings', 'Programmes & prices']].forEach(function (t) {
+    [['submissions', 'Submissions'], ['monthly', 'Monthly Direct Debit'], ['settings', 'Programmes & prices']].forEach(function (t) {
       tabs.appendChild(el('button', { type: 'button', 'aria-pressed': String(tab === t[0]), onclick: function () { tab = t[0]; showDashboard(); } }, [t[1]]));
     });
     var body = el('div');
     out.appendChild(tabs);
     out.appendChild(body);
     if (tab === 'settings') return loadSettings(body);
+    if (tab === 'monthly') return loadMonthly(body, monthlyMonth);
     api('GET', '/api/admin/overview').then(function (d) { renderSubmissions(body, d); })
       .catch(function (e) { if (e.status === 401) return showLogin('Your session has ended. Please sign in again.'); body.textContent = 'Error: ' + e.message; });
   }
@@ -198,13 +199,13 @@
       return a;
     }).forEach(function (n) { out.appendChild(n); });
 
-    table('Registrations', [['Ref', 'reference'], ['Registration', 'registration_status'], ['Mandate', 'mandate_status'], ['Subscription', 'subscription_status'], ['Last payment', 'payment_status'], ['Membership', 'membership_id'], ['Days', 'days'], ['Child', 'child_name'], ['Age', 'child_age'], ['Parent', 'parent_name'], ['Email', 'parent_email'], ['Phone', 'parent_phone'], ['Existing DD', 'existing_direct_debit'], ['Created', 'created_at']], d.registrations, function (r) {
+    table('Registrations', [['Ref', 'reference'], ['Registration', 'registration_status'], ['Mandate', 'mandate_status'], ['Collection', 'subscription_status'], ['Last payment', 'payment_status'], ['Membership', 'membership_id'], ['Days', 'days'], ['Child', 'child_name'], ['Age', 'child_age'], ['Parent', 'parent_name'], ['Email', 'parent_email'], ['Phone', 'parent_phone'], ['Existing DD', 'existing_direct_debit'], ['Created', 'created_at']], d.registrations, function (r) {
       var a = [];
-      if (r.gc_mandate_id && !r.gc_subscription_id && ['pending_submission', 'submitted', 'active'].indexOf(r.mandate_status) !== -1) {
-        a.push(el('button', { onclick: act('POST', '/api/admin/registrations/' + r.id + '/subscribe', null, 'Create the monthly subscription in GoCardless?') }, ['Create subscription']));
+      if (r.gc_mandate_id && ['awaiting_direct_debit', 'awaiting_upfront_payment'].indexOf(r.registration_status) !== -1 && ['pending_submission', 'submitted', 'active'].indexOf(r.mandate_status) !== -1) {
+        a.push(el('button', { onclick: act('POST', '/api/admin/registrations/' + r.id + '/subscribe', null, 'Make this membership active now, without waiting for the card payment? The parent is emailed a confirmation and the member joins the Monthly Direct Debit list.') }, ['Make active']));
       }
-      if (r.gc_subscription_id && r.subscription_status === 'active') {
-        a.push(el('button', { onclick: act('POST', '/api/admin/registrations/' + r.id + '/cancel', null, 'Cancel this subscription in GoCardless? This cannot be undone.') }, ['Cancel subscription']));
+      if (r.registration_status === 'active') {
+        a.push(el('button', { onclick: act('POST', '/api/admin/registrations/' + r.id + '/cancel', null, 'End this membership? It comes off the Monthly Direct Debit list. Payments already sent are not stopped, and this cannot be undone.') }, ['End membership']));
       }
       if (!r.gc_mandate_id) {
         a.push(el('button', { onclick: act('POST', '/api/admin/registrations/' + r.id + '/status', { status: 'rejected' }, 'Mark as rejected?') }, ['Reject']));
@@ -214,6 +215,65 @@
 
     table('Payments', [['Payment', 'gc_payment_id'], ['Registration', 'registration_id'], ['Amount (p)', 'amount_pence'], ['Charge date', 'charge_date'], ['Status', 'status'], ['Updated', 'updated_at']], d.payments).forEach(function (n) { out.appendChild(n); });
     table('Enquiries', [['Ref', 'reference'], ['Type', 'type'], ['Name', 'first_name'], ['Surname', 'last_name'], ['Email', 'email'], ['Phone', 'phone'], ['Message', 'message'], ['Marketing', 'marketing_consent'], ['Received', 'created_at']], d.enquiries).forEach(function (n) { out.appendChild(n); });
+  }
+
+  // ── Monthly Direct Debit: check the list, then collect ──
+  var monthlyMonth = '';
+  function loadMonthly(body, month) {
+    body.textContent = 'Loading…';
+    api('GET', '/api/admin/monthly' + (month ? '?month=' + encodeURIComponent(month) : '')).then(function (d) { monthlyMonth = d.month; renderMonthly(body, d); })
+      .catch(function (e) { if (e.status === 401) return showLogin('Your session has ended. Please sign in again.'); body.textContent = 'Error: ' + e.message; });
+  }
+  function renderMonthly(body, d) {
+    body.innerHTML = '';
+    var money = function (p) { return '£' + pounds(p); };
+    var pick = el('div', { class: 'tabs', role: 'group', 'aria-label': 'Month' });
+    d.months.forEach(function (m) {
+      pick.appendChild(el('button', { type: 'button', 'aria-pressed': String(m.month === d.month), onclick: function () { loadMonthly(body, m.month); } }, [m.label]));
+    });
+    body.appendChild(el('h2', {}, ['Direct Debits for ' + d.monthLabel]));
+    body.appendChild(pick);
+    body.appendChild(el('p', { class: 'hint' }, ['Each member pays the full monthly price when at least 4 sessions run that month (8 on two sessions a week). With fewer, they pay price × sessions ÷ 4 (or 8). Sessions are taken from the closure dates on the Programmes & prices tab, so check those are right first. Nothing is taken until you press Collect.']));
+    if (!d.canCollect) body.appendChild(el('div', { class: 'banner' }, ['GoCardless is not connected yet, so payments cannot be collected. You can still check the amounts.']));
+
+    var state = function (l) {
+      if (l.state === 'sent') return 'Sent' + (l.paymentStatus ? ' — ' + l.paymentStatus.replace(/_/g, ' ') : '') + (l.chargeDate ? ', ' + l.chargeDate : '');
+      if (l.state === 'nothing_due') return 'Nothing to pay';
+      if (l.state === 'blocked') return l.problem;
+      return l.retry ? 'Failed last time, will retry' + (l.problem ? ': ' + l.problem : '') : 'To collect';
+    };
+    var rows = d.lines.map(function (l) {
+      var known = l.sessions != null;
+      return el('tr', {}, [
+        el('td', {}, [l.childName]), el('td', {}, [l.parentName]), el('td', {}, [l.membership]), el('td', {}, [l.days.join(', ')]),
+        el('td', {}, [known ? l.sessions + ' (full price from ' + l.minimumSessions + ')' : '']),
+        el('td', {}, [known ? money(l.fullPricePence) : '']),
+        el('td', {}, [known && l.creditPence ? '−' + money(l.creditPence) : '']),
+        el('td', {}, [known ? el('strong', {}, [money(l.amountPence)]) : '']),
+        el('td', {}, [state(l)])
+      ]);
+    });
+    if (!rows.length) { body.appendChild(el('p', {}, ['No members have a Direct Debit due for ' + d.monthLabel + ' yet.'])); return; }
+    body.appendChild(el('div', { class: 'wrap' }, [el('table', {}, [
+      el('thead', {}, [el('tr', {}, ['Child', 'Parent', 'Membership', 'Days', 'Sessions running', 'Full price', 'Credit from earlier month', 'To pay', 'Status'].map(function (h) { return el('th', {}, [h]); }))]),
+      el('tbody', {}, rows)])]));
+
+    var summary = d.toCollect + ' payment' + (d.toCollect === 1 ? '' : 's') + ' to collect, ' + money(d.toCollectPence) + ' in total' + (d.alreadySent ? ' · ' + d.alreadySent + ' already done' : '') + (d.blocked ? ' · ' + d.blocked + ' cannot be collected' : '');
+    body.appendChild(el('p', {}, [el('strong', {}, [summary])]));
+    var note = el('div');
+    var btn = el('button', { type: 'button', class: 'primary', disabled: (!d.canCollect || !d.toCollect) ? 'disabled' : null, onclick: function () {
+      if (!window.confirm('Collect ' + d.toCollect + ' Direct Debit payment' + (d.toCollect === 1 ? '' : 's') + ' for ' + d.monthLabel + ', ' + money(d.toCollectPence) + ' in total?\n\nThis sends them to GoCardless and cannot be undone from here. Parents are emailed by GoCardless before the money is taken.')) return;
+      btn.disabled = true; note.textContent = 'Sending…';
+      api('POST', '/api/admin/monthly/collect', { month: d.month, expectedTotalPence: d.toCollectPence }).then(function (r) {
+        loadMonthly(body, d.month);
+        alert(r.sent + ' payment' + (r.sent === 1 ? '' : 's') + ' sent, ' + money(r.sentPence) + ' in total.' + (r.errors ? '\n' + r.errors + ' could not be sent. They are still in the list: press Collect to try them again.' : ''));
+      }).catch(function (e) {
+        if (e.status === 409) { alert(e.message); return loadMonthly(body, d.month); }
+        btn.disabled = false; note.innerHTML = ''; note.appendChild(msg('err', e.message));
+      });
+    } }, ['Collect ' + d.monthLabel + ' payments']);
+    body.appendChild(btn);
+    body.appendChild(note);
   }
 
   // ── Programmes & prices ──

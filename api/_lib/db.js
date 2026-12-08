@@ -55,6 +55,20 @@ CREATE TABLE IF NOT EXISTS payments (
   amount_pence INTEGER, charge_date TEXT, status TEXT NOT NULL,
   updated_at ${ts}
 );
+CREATE TABLE IF NOT EXISTS membership_charges (
+  id ${idType},
+  registration_id INTEGER NOT NULL REFERENCES registrations(id),
+  month TEXT NOT NULL,
+  sessions INTEGER NOT NULL, minimum_sessions INTEGER NOT NULL,
+  due_pence INTEGER NOT NULL, credit_pence INTEGER NOT NULL DEFAULT 0, amount_pence INTEGER NOT NULL,
+  recredited_pence INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  gc_payment_id TEXT UNIQUE, payment_status TEXT, charge_date TEXT, error TEXT,
+  created_by TEXT,
+  created_at ${ts},
+  updated_at ${ts},
+  UNIQUE (registration_id, month)
+);
 CREATE TABLE IF NOT EXISTS bookings (
   id ${idType},
   reference TEXT UNIQUE NOT NULL,

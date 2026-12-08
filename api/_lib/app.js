@@ -6,6 +6,7 @@ const validate = require('./validate');
 const gocardless = require('./gocardless');
 const stripeMod = require('./stripe');
 const billingMod = require('./billing');
+const monthlyMod = require('./monthly-collection');
 const bookingsMod = require('./bookings');
 const notifyMod = require('./notify');
 const dbMod = require('./db');
@@ -35,7 +36,8 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
   notify = notify || notifyMod.create(config.email, log);
   if (gc === undefined) gc = config.gocardless.enabled && db ? gocardless.client(config.gocardless) : null;
   if (stripe === undefined) stripe = config.stripe && config.stripe.enabled && db ? stripeMod.client(config.stripe) : null;
-  const billing = db ? billingMod.create({ db, config, gc, stripe, notify, log, now }) : null;
+  const monthly = db ? monthlyMod.create({ db, gc, notify, log, now }) : null;
+  const billing = db ? billingMod.create({ db, config, gc, stripe, monthly, notify, log, now }) : null;
   const bookings = db ? bookingsMod.create({ db, config, stripe, notify, log, now }) : null;
   const emailOnly = !db;
   const settings = settingsMod.create(db, { now: () => now().getTime() });
@@ -345,6 +347,13 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
         registrations: await db.all('SELECT id, reference, membership_id, programme_id, days, amount_pence, parent_name, parent_email, parent_phone, child_name, child_age, notes, marketing_consent, existing_direct_debit, registration_status, mandate_status, subscription_status, payment_status, gc_mandate_id, gc_subscription_id, created_at, updated_at FROM registrations ORDER BY id DESC LIMIT 500'),
         payments: await db.all('SELECT * FROM payments ORDER BY updated_at DESC LIMIT 200')
       });
+    }
+    if (req.method === 'GET' && p === '/api/admin/monthly') {
+      return send(res, 200, await monthly.preview(validate.str(url.searchParams.get('month') || '', 7)));
+    }
+    if (req.method === 'POST' && p === '/api/admin/monthly/collect') {
+      const b = await readJson(req);
+      return send(res, 200, { ok: true, ...(await monthly.collect(validate.str(b.month || '', 7), { expectedTotalPence: b.expectedTotalPence, by: user.email })) });
     }
     let m;
     if (req.method === 'POST' && (m = /^\/api\/admin\/tasters\/(\d+)$/.exec(p))) {

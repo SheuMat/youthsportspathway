@@ -56,7 +56,8 @@ Go to `/admin.html`.
 **Submissions tab:**
 
 - **Taster requests:** confirm (emails the parent), decline, or mark attended.
-- **Registrations:** view the registration, mandate, subscription and last-payment status separately. You can create a subscription (one per registration; a repeat click never makes a second one), cancel a subscription, or reject a registration.
+- **Registrations:** view the registration, mandate, collection and last-payment status separately. You can make a registration active without waiting for the card payment, end a membership, or reject a registration.
+- **Monthly Direct Debit:** there is no fixed GoCardless subscription, because the amount depends on the sessions running each month. Open this tab (this month or next month), check each member's sessions and amount, then press Collect. That creates one GoCardless payment per member, dated the 1st when GoCardless can still make that date, otherwise as soon as it can. Collect is safe to press again: a member is never charged twice for a month, and anyone who failed or joined the list later is picked up. If a session is cancelled after that month was collected, add the closure and the difference comes off the member's next payment. Check the closure dates on the Programmes & prices tab first: they decide the amounts.
 - **Payments and enquiries:** view them.
 
 If email isn't configured, nothing is emailed. Check this page for new submissions.
@@ -100,18 +101,18 @@ register form (programme, days, start date, child's date of birth) → estimated
   → billing request + hosted flow → parent authorises the Direct Debit on GoCardless
   → billing_requests.fulfilled (webhook, or checked server-side when the parent returns) → mandate linked (NOT a payment)
   → final quote using the mandate's next_possible_charge_date
-      upfront £0  → subscription created straight away (1st of the month, start_date = first collection date) → active
+      upfront £0  → active straight away (monthly payments are then sent from the admin Monthly Direct Debit tab)
       upfront > £0 → registration 'awaiting_upfront_payment'; parent pays on Stripe Checkout
-        → checkout.session.completed (Stripe webhook, or the session checked server-side) → subscription created → active
+        → checkout.session.completed (Stripe webhook, or the session checked server-side) → active
   → webhook payments.* → payment status tracked (confirmed / paid_out / failed / charged_back…)
 ```
 
 - Webhooks are verified by HMAC signature; an invalid signature gets HTTP 498.
 - Each event ID is processed once, so duplicate deliveries are ignored.
-- Subscription and Checkout creation use idempotency keys per registration, so retries never create a second subscription or charge.
+- Monthly payments use one idempotency key per member per month, and Checkout one per attempt, so retries never create a second charge.
 - A Checkout is reused while it is open; if the first Direct Debit date has moved, the amount is recalculated (and any open Checkout expired) before the parent can pay.
 - Stripe webhooks are verified with the `Stripe-Signature` header (5-minute tolerance) and each event ID is processed once.
-- Failed payments, failed or cancelled mandates and cancelled subscriptions email YSP when email is configured, and are always shown in admin.
+- Failed payments, failed or cancelled mandates email YSP when email is configured, and are always shown in admin.
 - Parents who tick "I already pay YSP by Direct Debit" are **not** sent to GoCardless. They are flagged for review so no duplicate mandate is created.
 - The same parent email, child and programme cannot be registered twice while a registration is active or pending.
 
