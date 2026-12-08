@@ -181,40 +181,86 @@ describe('1:1 bookings paid by card', () => {
     assert.equal((await get(s, '/api/one-to-one/status?ref=nope')).status, 404);
   });
 
-  test('block of 5: paid by webhook alone; first session booked, the rest arranged', async () => {
-    const r = await post(s, '/api/one-to-one', booking({ productId: 'block-5', slotId: 'fri-1800', sessionDate: '2026-11-13', childName: 'Block Kid', parentEmail: 'block@example.com' }));
+  test('block of 5: pay first with no day chosen, then book sessions one at a time', async () => {
+    // No slot or date is sent: a block doesn't commit to a day.
+    const r = await post(s, '/api/one-to-one', booking({ productId: 'block-5', slotId: undefined, sessionDate: undefined, childName: 'Block Kid', parentEmail: 'block@example.com' }));
     assert.equal(r.status, 201, JSON.stringify(r.body));
-    assert.equal(s.stMock.calls.at(-1).params['line_items[0][price_data][unit_amount]'], '20000');
+    assert.equal(r.body.status, 'pending_payment');
+    const call = s.stMock.calls.at(-1);
+    assert.equal(call.params['line_items[0][price_data][unit_amount]'], '20000');
+    assert.match(call.params.success_url, /^https:\/\/example\.test\/my-sessions\.html\?ref=/);
     const row = await bookingRow(s, r.body.reference);
+    assert.deepEqual([row.sessions, row.amount_pence, row.slot_key, row.session_date], [5, 20000, null, '']);
+    assert.deepEqual(await taken(s), ['2026-11-16|mon-1700'], 'buying a block takes no slot');
+    const ref = row.public_token;
+    const session = { slotId: 'fri-1800', sessionDate: '2026-11-13' };
+
+    // Nothing can be booked before the block is paid for.
+    let b = (await get(s, '/api/one-to-one/block?ref=' + ref)).body;
+    assert.deepEqual([b.status, b.canBook, b.left], ['pending_payment', false, 5]);
+    const early = await post(s, '/api/one-to-one/block/book', { ref, ...session });
+    assert.deepEqual([early.status, early.body.code], [409, 'not_paid']);
+
     assert.deepEqual((await stripeWebhook(s, 'evt_block', 'checkout.session.completed', s.stMock.pay(row.stripe_session_id))).body, { processed: 1 });
-    const cur = await bookingRow(s, r.body.reference);
-    assert.deepEqual([cur.status, cur.sessions, cur.amount_pence, cur.slot_key], ['paid', 5, 20000, '2026-11-13|fri-1800']);
-    const m = mail(s, 'block@example.com', /^Your 1:1 booking/)[0];
-    assert.match(m.text, /First session: Friday 13 November 2026, 6:00pm – 7:00pm/);
-    assert.match(m.text, /Remaining 4 sessions: to be arranged with you directly/);
-    assert.match(m.text, /£200/);
+    const paidMail = mail(s, 'block@example.com', /^Your 1:1 booking/)[0];
+    assert.match(paidMail.text, /£200/);
+    assert.match(paidMail.text, /Sessions: 5, each one booked by you whenever it suits you/);
+    assert.ok(paidMail.text.includes('https://example.test/my-sessions.html?ref=' + ref), 'the parent is emailed their private link');
+    assert.match(mail(s, 'ysp', /^PAID — 1:1 booking .*Block of 5/)[0].text, /each one booked by the parent/);
+
+    b = (await get(s, '/api/one-to-one/block?ref=' + ref)).body;
+    assert.deepEqual([b.status, b.headline, b.canBook, b.total, b.left, b.child, b.sessions.length], ['paid', 'Book Your Sessions', true, 5, 5, 'Block', 0]);
+    assert.doesNotMatch(JSON.stringify(b), /block@example\.com|07700/, 'the page holds no contact details');
+
+    // Book one session. The other four stay in the bank.
+    const first = await post(s, '/api/one-to-one/block/book', { ref, ...session });
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.deepEqual([first.body.left, first.body.when], [4, 'Friday 13 November 2026, 6:00pm – 7:00pm']);
+    assert.ok((await taken(s)).includes('2026-11-13|fri-1800'));
+    const booked = mail(s, 'block@example.com', /^1:1 session booked: Friday 13 November 2026/)[0];
+    assert.match(booked.text, /You have 4 sessions left to book/);
+    assert.equal(mail(s, 'ysp', /^1:1 session booked from block YSP1-/).length, 1);
+    assert.equal(s.stMock.calls.filter((c) => c.path === '/v1/checkout/sessions' && c.method === 'POST').length, 2, 'no second payment');
+    b = (await get(s, '/api/one-to-one/block?ref=' + ref)).body;
+    assert.deepEqual([b.left, b.sessions.map((x) => x.when)], [4, ['Friday 13 November 2026, 6:00pm – 7:00pm']]);
+
+    // Slots already gone, bad dates and wrong links are refused and use up nothing.
+    for (const [body, status, code] of [[{ ref, ...session }, 409, 'slot_taken'], [{ ref, slotId: 'mon-1700', sessionDate: '2026-11-16' }, 409, 'slot_taken'],
+      [{ ref, slotId: 'mon-1700', sessionDate: '2026-11-17' }, 422, undefined], [{ ref: 'nope', slotId: 'mon-1700', sessionDate: '2026-11-23' }, 404, undefined]]) {
+      const x = await post(s, '/api/one-to-one/block/book', body);
+      assert.deepEqual([x.status, x.body.code], [status, code], JSON.stringify(body));
+    }
+    assert.equal((await get(s, '/api/one-to-one/block?ref=' + ref)).body.left, 4);
+    assert.equal((await get(s, '/api/one-to-one/block?ref=nope')).status, 404);
+    assert.equal((await get(s, '/api/one-to-one/status?ref=' + ref)).status, 404, 'a block is not shown on the single-booking page');
   });
 
-  test('admin sees bookings and can cancel one to free the slot', async () => {
+  test('admin sees the block and its sessions; cancelling a session frees the slot and gives it back', async () => {
     assert.equal((await get(s, '/api/admin/overview')).status, 401);
     const o = (await get(s, '/api/admin/overview', auth)).body;
-    const paid = o.bookings.find((b) => b.child_name === 'Block Kid');
-    assert.equal(paid.status, 'paid');
-    assert.equal((await post(s, `/api/admin/bookings/${paid.id}/cancel`, {})).status, 401);
-    const c = await post(s, `/api/admin/bookings/${paid.id}/cancel`, {}, auth);
-    assert.deepEqual(c.body, { ok: true, wasPaid: true });
+    const block = o.bookings.find((b) => b.child_name === 'Block Kid' && !b.block_id);
+    const session = o.bookings.find((b) => b.block_id === block.id);
+    assert.deepEqual([block.status, block.sessions, session.status, session.session_date, session.amount_pence], ['paid', 5, 'booked', '2026-11-13', 0]);
+    assert.equal((await post(s, `/api/admin/bookings/${session.id}/cancel`, {})).status, 401);
+    assert.deepEqual((await post(s, `/api/admin/bookings/${session.id}/cancel`, {}, auth)).body, { ok: true, wasPaid: false });
     assert.ok(!(await taken(s)).includes('2026-11-13|fri-1800'));
+    const b = (await get(s, '/api/one-to-one/block?ref=' + (await bookingRow(s, block.reference)).public_token)).body;
+    assert.deepEqual([b.left, b.sessions.length], [5, 0]);
     assert.equal((await post(s, '/api/admin/bookings/99999/cancel', {}, auth)).status, 404);
+    assert.equal((await post(s, `/api/admin/bookings/${block.id}/mark-paid`, {}, auth)).status, 409, 'only a request can be marked as paid');
   });
 
   test('a membership card payment event is not treated as a 1:1 booking', async () => {
+    const paid = () => s.db.get('SELECT COUNT(*) AS n FROM bookings WHERE status = ?', 'paid').then((x) => Number(x.n));
+    const before = await paid();
     const r = await stripeWebhook(s, 'evt_other', 'checkout.session.completed', { id: 'cs_unknown', payment_status: 'paid', metadata: { ysp_reference: 'YSPM-NOPE' } });
     assert.equal(r.status, 200);
-    assert.equal((await s.db.get('SELECT COUNT(*) AS n FROM bookings WHERE status = ?', 'paid')).n, 1);
+    assert.equal(await paid(), before);
   });
 
   test('the pages are served and frontend files hold no secrets', async () => {
     assert.equal((await fetch(s.base + '/booking-complete.html')).status, 200);
+    assert.match(await (await fetch(s.base + '/my-sessions.html')).text(), /id="my-sessions"/);
     assert.equal((await fetch(s.base + '/api/_lib/bookings.js')).status, 404);
     assert.match(await (await fetch(s.base + '/book.html')).text(), /id="one-form"/);
     for (const f of ['/js/forms.js', '/js/book.js', '/js/site-data.js', '/js/admin.js']) {
@@ -276,7 +322,70 @@ describe('1:1 slots that are not paid for', () => {
   });
 });
 
+describe('using up a block', () => {
+  test('exactly the number of sessions paid for, on any mix of days; a cancelled one can be rebooked', async () => {
+    const s = await startServer();
+    const auth = { Authorization: 'Bearer ' + ADMIN };
+    try {
+      const r = await post(s, '/api/one-to-one', booking({ productId: 'block-5' }));
+      const row = await bookingRow(s, r.body.reference);
+      await stripeWebhook(s, 'evt_use', 'checkout.session.completed', s.stMock.pay(row.stripe_session_id));
+      const ref = row.public_token;
+      const book = (slotId, sessionDate) => post(s, '/api/one-to-one/block/book', { ref, slotId, sessionDate });
+      const picks = [['mon-1700', '2026-11-16'], ['thu-1800', '2026-11-12'], ['fri-1700', '2026-11-13'], ['mon-1700', '2026-11-30'], ['mon-1700', '2026-12-21']];
+      for (const [i, p] of picks.entries()) {
+        const x = await book(...p);
+        assert.deepEqual([x.status, x.body.left], [201, 4 - i], JSON.stringify(x.body));
+        s.clock.now = new Date(s.clock.now.getTime() + 3 * 86400000 * (i === 2 ? 1 : 0)); // some booked days later
+      }
+      assert.match(mail(s, 'sam@example.com', /^1:1 session booked: Monday 21 December 2026/)[0].text, /That was the last session in your block/);
+      const sixth = await book('fri-1800', '2026-11-20');
+      assert.deepEqual([sixth.status, sixth.body.code], [409, 'no_sessions_left']);
+      assert.ok(!(await taken(s)).includes('2026-11-20|fri-1800'), 'a refused booking holds no slot');
+      let b = (await get(s, '/api/one-to-one/block?ref=' + ref)).body;
+      assert.deepEqual([b.headline, b.canBook, b.left, b.sessions.length], ['All Sessions Booked', false, 0, 5]);
+      assert.deepEqual(b.sessions.map((x) => x.past), [true, false, false, false, false], 'by Friday 13th, Thursday 12th has gone');
+
+      // YSP cancels one: it goes back into the block and the parent picks another time.
+      const last = await s.db.get('SELECT id FROM bookings WHERE block_id = ? AND session_date = ?', row.id, '2026-12-21');
+      await post(s, `/api/admin/bookings/${last.id}/cancel`, {}, auth);
+      b = (await get(s, '/api/one-to-one/block?ref=' + ref)).body;
+      assert.deepEqual([b.canBook, b.left], [true, 1]);
+      assert.equal((await book('fri-1800', '2026-11-20')).status, 201);
+
+      // A cancelled block can't be used.
+      await post(s, `/api/admin/bookings/${row.id}/cancel`, {}, auth);
+      assert.equal((await get(s, '/api/one-to-one/block?ref=' + ref)).body.headline, 'Block Cancelled');
+    } finally { await stop(s); }
+  });
+});
+
 describe('1:1 bookings when card payments are not ready', () => {
+  test('a block becomes a request; once YSP marks it paid the parent gets their link and can book', async () => {
+    const s = await startServer({ withStripe: false });
+    const auth = { Authorization: 'Bearer ' + ADMIN };
+    try {
+      const r = await post(s, '/api/one-to-one', booking({ productId: 'block-10' }));
+      assert.equal(r.status, 201, JSON.stringify(r.body));
+      assert.equal(r.body.status, 'requested');
+      assert.match(r.body.message, /No payment has been taken/);
+      assert.deepEqual(await taken(s), []);
+      assert.match(mail(s, 'ysp', /^Request — 1:1 booking .*Block of 10/)[0].text, /Mark as paid/);
+      const row = await bookingRow(s, r.body.reference);
+      const ref = row.public_token;
+      assert.ok(!s.sent.some((m) => m.text.includes(ref)), 'no booking link before payment');
+      assert.equal((await get(s, '/api/one-to-one/block?ref=' + ref)).body.headline, 'Waiting for Payment');
+      assert.equal((await post(s, '/api/one-to-one/block/book', { ref, slotId: 'mon-1700', sessionDate: '2026-11-16' })).status, 409);
+
+      assert.equal((await post(s, `/api/admin/bookings/${row.id}/mark-paid`, {})).status, 401);
+      assert.deepEqual((await post(s, `/api/admin/bookings/${row.id}/mark-paid`, {}, auth)).body, { ok: true, block: true });
+      assert.ok(mail(s, 'sam@example.com', /^Your 1:1 booking \(YSP1-/)[0].text.includes('https://example.test/my-sessions.html?ref=' + ref));
+      const x = await post(s, '/api/one-to-one/block/book', { ref, slotId: 'mon-1700', sessionDate: '2026-11-16' });
+      assert.deepEqual([x.status, x.body.left], [201, 9]);
+      assert.equal((await post(s, `/api/admin/bookings/${row.id}/mark-paid`, {}, auth)).status, 409);
+    } finally { await stop(s); }
+  });
+
   for (const [name, opts] of [['no Stripe key', { withStripe: false }], ['Stripe key but no webhook secret', { webhook: false }]]) {
     test(`${name}: the booking becomes a request — slot held, nothing charged`, async () => {
       const s = await startServer(opts);

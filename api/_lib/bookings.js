@@ -19,6 +19,12 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
   const byId = (id) => db.get('SELECT * FROM bookings WHERE id = ?', id);
   const byToken = (t) => (t ? db.get('SELECT * FROM bookings WHERE public_token = ?', t) : Promise.resolve(undefined));
 
+  // A block is one row with no date: paid for up front, then each session is booked separately
+  // as its own row pointing back at it (block_id). Sessions left = block size − those rows.
+  const isBlock = (r) => r.sessions > 1 && !r.session_date && !r.block_id;
+  const manageUrl = (r) => `${config.publicBaseUrl}/my-sessions.html?ref=${r.public_token}`;
+  const usedFromBlock = async (id) => Number((await db.get("SELECT COUNT(*) AS n FROM bookings WHERE block_id = ? AND status <> 'cancelled'", id)).n);
+
   async function update(id, fields, why) {
     const keys = Object.keys(fields);
     await db.run(`UPDATE bookings SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, ...keys.map((k) => fields[k]), id);
@@ -42,8 +48,9 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
   function fromRow(r) {
     return {
       product: YSP.getOneToOneProduct(r.product_id) || { id: r.product_id, name: r.product_id, sessions: r.sessions, amountPence: r.amount_pence },
-      slot: YSP.getOneToOneSlot(r.slot_id) || { id: r.slot_id, day: '', time: r.slot_id },
+      slot: r.slot_id ? YSP.getOneToOneSlot(r.slot_id) || { id: r.slot_id, day: '', time: r.slot_id } : null,
       sessionDate: r.session_date,
+      manageUrl: isBlock(r) ? manageUrl(r) : undefined,
       parentName: r.parent_name, parentEmail: r.parent_email, parentPhone: r.parent_phone,
       childName: r.child_name, childAge: r.child_age, notes: r.notes,
       emergencyName: r.emergency_name, emergencyPhone: r.emergency_phone, medicalInfo: r.medical_info,
@@ -57,7 +64,8 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
     await releaseStale();
     const reference = newReference();
     const token = crypto.randomBytes(18).toString('base64url');
-    const key = YSP.slotKey(v.sessionDate, v.slot.id);
+    const flexible = !v.slot; // a block: nothing to hold, sessions are booked after payment
+    const key = flexible ? null : YSP.slotKey(v.sessionDate, v.slot.id);
     const card = cardReady();
     const status = card ? 'pending_payment' : 'requested';
     const holdUntil = card ? new Date(now().getTime() + HOLD_MINUTES * 60000).toISOString() : null;
@@ -66,7 +74,7 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
       consent_participation, consent_medical, consent_photo, marketing_consent, status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (slot_key) DO NOTHING RETURNING id`,
-      reference, token, v.product.id, v.product.sessions, v.product.amountPence, v.slot.id, v.sessionDate, key, holdUntil,
+      reference, token, v.product.id, v.product.sessions, v.product.amountPence, flexible ? '' : v.slot.id, flexible ? '' : v.sessionDate, key, holdUntil,
       v.parentName, v.parentEmail, v.parentPhone, v.childName, v.childAge, v.notes, v.emergencyName, v.emergencyPhone, v.medicalInfo,
       1, 1, v.photoConsent, v.marketingConsent ? 1 : 0, status);
     if (!ins.rows.length) {
@@ -82,7 +90,9 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
       await notify.toYsp(toYsp.subject, toYsp.text, v.parentEmail);
       const ack = emails.oneToOneToParent(v, reference, false);
       await notify.toParent(v.parentEmail, ack.subject, ack.text);
-      return { status, reference, message: 'Thanks — we\'ve received your 1:1 booking request. No payment has been taken. We\'ll contact you to confirm the session and arrange payment.' };
+      return { status, reference, message: flexible
+        ? 'Thanks — we\'ve received your request for a block of 1:1 sessions. No payment has been taken. We\'ll contact you to arrange payment, then email you a link to book each session.'
+        : 'Thanks — we\'ve received your 1:1 booking request. No payment has been taken. We\'ll contact you to confirm the session and arrange payment.' };
     }
 
     try {
@@ -96,14 +106,14 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
           price_data: {
             currency: 'gbp',
             unit_amount: v.product.amountPence,
-            product_data: { name: `YSP ${v.product.name}`, description: `${v.product.sessions > 1 ? 'First session: ' : ''}${YSP.formatDate(v.sessionDate)}, ${v.slot.time}` }
+            product_data: { name: `YSP ${v.product.name}`, description: flexible ? `${v.product.sessions} one-hour sessions. Book each one when it suits you.` : `${YSP.formatDate(v.sessionDate)}, ${v.slot.time}` }
           }
         }],
         customer_email: v.parentEmail,
         client_reference_id: reference,
         metadata,
         payment_intent_data: { metadata, description: `YSP ${reference} 1:1 coaching` },
-        success_url: `${config.publicBaseUrl}/booking-complete.html?ref=${token}`,
+        success_url: `${config.publicBaseUrl}/${flexible ? 'my-sessions' : 'booking-complete'}.html?ref=${token}`,
         cancel_url: `${config.publicBaseUrl}/book.html?mode=one`,
         expires_at: Math.floor(now().getTime() / 1000) + CHECKOUT_MINUTES * 60
       }, `ysp-121-${reference}`);
@@ -124,7 +134,7 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
     await db.audit('booking', r.id, 'paid', `${session.id} ${session.amount_total}`);
     const notes = [];
     if (Number(session.amount_total) !== Number(r.amount_pence)) notes.push(`Stripe took ${YSP.formatPrice(session.amount_total)} but ${YSP.formatPrice(r.amount_pence)} was expected. Please check this payment in Stripe.`);
-    if (!r.slot_key) {
+    if (!r.slot_key && r.session_date) {
       // Paid after the hold ran out. Take the slot back if it is still free.
       const key = YSP.slotKey(r.session_date, r.slot_id);
       const clash = await db.get('SELECT reference FROM bookings WHERE slot_key = ?', key);
@@ -166,15 +176,19 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
   }
 
   /** For the page the parent lands on after Stripe. Confirms with Stripe if the webhook hasn't arrived yet. */
+  async function confirmWithStripe(r) {
+    if (r.status !== 'pending_payment' || !r.stripe_session_id || !stripe) return r;
+    try {
+      const session = await stripe.getCheckoutSession(r.stripe_session_id);
+      if (session.payment_status === 'paid') { await markPaid(r, session); return byId(r.id); }
+    } catch (err) { log.error(`[bookings] could not check ${r.reference} with Stripe: ${err.message}`); }
+    return r;
+  }
+
   async function publicStatus(token) {
     let r = await byToken(token);
-    if (!r) return null;
-    if (r.status === 'pending_payment' && r.stripe_session_id && stripe) {
-      try {
-        const session = await stripe.getCheckoutSession(r.stripe_session_id);
-        if (session.payment_status === 'paid') { await markPaid(r, session); r = await byId(r.id); }
-      } catch (err) { log.error(`[bookings] could not check ${r.reference} with Stripe: ${err.message}`); }
-    }
+    if (!r || isBlock(r)) return null; // blocks have their own page
+    r = await confirmWithStripe(r);
     const v = fromRow(r);
     const when = `${YSP.formatDate(r.session_date)}, ${v.slot.time}`;
     const block = r.sessions > 1;
@@ -188,7 +202,67 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
     return { reference: r.reference, status: r.status, headline: text[0], message: text[1], product: v.product.name, when, venue: YSP.venue.short };
   }
 
-  /** Admin: cancel a booking and free its slot. This does NOT refund the card payment. */
+  /** For the parent's private "my sessions" page: what's left in their block and what they've booked. No contact details. */
+  async function blockStatus(token) {
+    let r = await byToken(token);
+    if (!r || !isBlock(r)) return null;
+    r = await confirmWithStripe(r);
+    const today = YSP.ukToday(now());
+    const rows = await db.all("SELECT slot_id, session_date FROM bookings WHERE block_id = ? AND status <> 'cancelled' ORDER BY session_date, slot_id", r.id);
+    const product = YSP.getOneToOneProduct(r.product_id) || { name: `Block of ${r.sessions} 1:1 Sessions` };
+    const left = Math.max(0, r.sessions - rows.length);
+    const text = {
+      paid: left > 0 ? ['Book Your Sessions', `You have ${left} of ${r.sessions} sessions left to book. Choose a day, time and date below. There's no need to book them all now.`]
+        : ['All Sessions Booked', `You've booked all ${r.sessions} sessions in this block.`],
+      pending_payment: ['Payment Not Completed', 'We haven\'t received your card payment yet. If you\'ve just paid, refresh this page in a minute.'],
+      requested: ['Waiting for Payment', 'We\'ve received your request. No payment has been taken. Once payment is arranged with YSP you\'ll be able to book your sessions here.'],
+      expired: ['Payment Not Completed', 'This block wasn\'t paid for in time. No payment has been taken. Please book again.'],
+      cancelled: ['Block Cancelled', 'This block has been cancelled. Please contact us if you have any questions.']
+    }[r.status] || ['1:1 Sessions', 'Please contact us about this booking.'];
+    return {
+      reference: r.reference, status: r.status, headline: text[0], message: text[1], product: product.name,
+      child: String(r.child_name).split(' ')[0], total: r.sessions, left, canBook: r.status === 'paid' && left > 0, venue: YSP.venue.short,
+      sessions: rows.map((s) => ({ date: s.session_date, when: `${YSP.formatDate(s.session_date)}, ${(YSP.getOneToOneSlot(s.slot_id) || { time: s.slot_id }).time}`, past: s.session_date < today }))
+    };
+  }
+
+  /** Book one session out of a paid block. v: { slot, sessionDate } */
+  async function bookFromBlock(token, v) {
+    const r = await byToken(token);
+    if (!r || !isBlock(r)) throw Object.assign(new Error('We couldn\'t find this block of sessions.'), { status: 404 });
+    if (r.status !== 'paid') throw Object.assign(new Error('This block hasn\'t been paid for yet, so sessions can\'t be booked.'), { status: 409, code: 'not_paid' });
+    const none = () => Object.assign(new Error('You\'ve already booked every session in this block.'), { status: 409, code: 'no_sessions_left' });
+    if (await usedFromBlock(r.id) >= r.sessions) throw none();
+    await releaseStale();
+    const ins = await db.run(`INSERT INTO bookings (reference, public_token, product_id, sessions, amount_pence, slot_id, session_date, slot_key, block_id,
+      parent_name, parent_email, parent_phone, child_name, child_age, notes, emergency_name, emergency_phone, medical_info,
+      consent_participation, consent_medical, consent_photo, marketing_consent, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (slot_key) DO NOTHING RETURNING id`,
+      newReference(), crypto.randomBytes(18).toString('base64url'), r.product_id, 1, 0, v.slot.id, v.sessionDate, YSP.slotKey(v.sessionDate, v.slot.id), r.id,
+      r.parent_name, r.parent_email, r.parent_phone, r.child_name, r.child_age, r.notes, r.emergency_name, r.emergency_phone, r.medical_info,
+      r.consent_participation, r.consent_medical, r.consent_photo, 0, 'booked');
+    if (!ins.rows.length) {
+      throw Object.assign(new Error(`Sorry — ${YSP.formatDate(v.sessionDate)}, ${v.slot.time} has just been booked by someone else. Please choose another date or time.`), { status: 409, code: 'slot_taken' });
+    }
+    const id = Number(ins.rows[0].id);
+    const used = await usedFromBlock(r.id);
+    if (used > r.sessions) {
+      // Two bookings sent at the same moment for the last session: undo this one.
+      await update(id, { status: 'cancelled', slot_key: null }, 'over_block_size');
+      throw none();
+    }
+    await db.audit('booking', id, 'booked_from_block', r.reference);
+    const left = r.sessions - used;
+    const d = { ...fromRow(r), slot: v.slot, sessionDate: v.sessionDate };
+    const toYsp = emails.blockSessionToYsp(d, r.reference, left);
+    await notify.toYsp(toYsp.subject, toYsp.text, r.parent_email);
+    const ack = emails.blockSessionToParent(d, r.reference, left, manageUrl(r));
+    await notify.toParent(r.parent_email, ack.subject, ack.text);
+    return { left, when: `${YSP.formatDate(v.sessionDate)}, ${v.slot.time}` };
+  }
+
+  /** Admin: cancel a booking and free its slot. This does NOT refund the card payment. A session from a block goes back into the block. */
   async function cancel(id) {
     const r = await byId(id);
     if (!r) throw Object.assign(new Error('Booking not found'), { status: 404 });
@@ -196,7 +270,18 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
     return { wasPaid: r.status === 'paid' };
   }
 
-  return { book, taken, publicStatus, handleStripeWebhook, cancel, cardReady };
+  /** Admin: a request that was paid for outside the website (cash, bank transfer). Emails the parent their confirmation — for a block, the link to book sessions. */
+  async function markPaidByAdmin(id) {
+    const r = await byId(id);
+    if (!r) throw Object.assign(new Error('Booking not found'), { status: 404 });
+    if (r.status !== 'requested') throw Object.assign(new Error('Only a booking request can be marked as paid.'), { status: 409 });
+    await update(id, { status: 'paid', paid_at: now().toISOString() }, 'marked_paid_by_admin');
+    const ack = emails.oneToOneToParent(fromRow(r), r.reference, true);
+    await notify.toParent(r.parent_email, ack.subject, ack.text);
+    return { block: isBlock(r) };
+  }
+
+  return { book, taken, publicStatus, blockStatus, bookFromBlock, handleStripeWebhook, cancel, markPaidByAdmin, cardReady };
 }
 
 module.exports = { create, KIND };

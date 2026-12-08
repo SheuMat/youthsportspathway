@@ -356,20 +356,32 @@
         ? '<option value="">Choose a date</option>' + dates.map(function (d) { return '<option value="' + esc(d) + '"' + (d === keep ? ' selected' : '') + '>' + esc(Y.formatDate(d)) + '</option>'; }).join('')
         : '<option value="">No free dates for this time — please try another</option>';
     };
+    var blockNote = one.querySelector('[data-ysp="one-block-note"]');
+    var dateGroup = one.querySelector('[data-ysp="one-date-group"]');
     var renderOne = function () {
       var p = chosenProduct(), s = chosenSlot();
-      dateLabel.textContent = p && p.sessions > 1 ? 'Date of First Session *' : 'Date *';
+      // A block is paid for first; its sessions are booked afterwards, one at a time, so there's no day or date to pick here.
+      var block = !!(p && p.sessions > 1);
+      blockNote.hidden = !block; slotBox.style.display = block ? 'none' : ''; dateGroup.style.display = block ? 'none' : '';
+      Array.prototype.forEach.call(slotBox.querySelectorAll('input'), function (el) { el.disabled = block; });
+      if (block) dateSel.disabled = true; else renderDates();
+      dateLabel.textContent = 'Date *';
       var btn = one.querySelector('[type=submit]');
       if (btn && !btn.disabled) btn.textContent = site.cardPayments ? 'Continue to Secure Card Payment' : 'Request Booking';
       payNote.textContent = site.cardPayments
-        ? 'You\'ll be taken to Stripe\'s secure page to pay by card. YSP never sees your card details. Your slot is held for 30 minutes while you pay.'
-        : 'Online card payment isn\'t available just now. Send your request and we\'ll contact you to confirm the session and arrange payment.';
+        ? 'You\'ll be taken to Stripe\'s secure page to pay by card. YSP never sees your card details.' + (block ? '' : ' Your slot is held for 30 minutes while you pay.')
+        : 'Online card payment isn\'t available just now. Send your request and we\'ll contact you to ' + (block ? 'arrange payment.' : 'confirm the session and arrange payment.');
+      var pay = site.cardPayments && p ? '<p style="margin-top:8px;"><strong>To pay today by card: ' + esc(Y.formatPrice(p.amountPence)) + '</strong></p>' : '';
+      if (block) {
+        oneSummary.innerHTML = '<h4>Your Booking</h4>' +
+          '<p><strong>' + esc(p.name) + '</strong> — ' + esc(Y.formatPrice(p.amountPence)) + '</p>' +
+          '<p>' + p.sessions + ' one-hour sessions at ' + esc(Y.venue.short) + '. You choose the day and time for each one after paying — no need to book them all at once.</p>' + pay;
+        return;
+      }
       if (!p || !s || !dateSel.value) { oneSummary.innerHTML = '<h4>Your Booking</h4><p>Choose an option, a time and a date to see your booking.</p>'; return; }
       oneSummary.innerHTML = '<h4>Your Booking</h4>' +
         '<p><strong>' + esc(p.name) + '</strong> — ' + esc(Y.formatPrice(p.amountPence)) + '</p>' +
-        '<p>' + (p.sessions > 1 ? 'First session: ' : '') + esc(Y.formatDate(dateSel.value)) + ', ' + esc(s.time) + ' · ' + esc(Y.venue.short) + '</p>' +
-        (p.sessions > 1 ? '<p>We\'ll arrange your other ' + (p.sessions - 1) + ' sessions with you directly.</p>' : '') +
-        (site.cardPayments ? '<p style="margin-top:8px;"><strong>To pay today by card: ' + esc(Y.formatPrice(p.amountPence)) + '</strong></p>' : '');
+        '<p>' + esc(Y.formatDate(dateSel.value)) + ', ' + esc(s.time) + ' · ' + esc(Y.venue.short) + '</p>' + pay;
     };
     // The server says which slots are gone, whether card payments are on, and today's UK date.
     var loadTaken = function () {
@@ -389,7 +401,7 @@
     one.addEventListener('submit', function (e) {
       e.preventDefault();
       if (!chosenProduct()) { setStatus(one, 'Please choose a single session or a block.', true); return; }
-      if (!chosenSlot()) { setStatus(one, 'Please choose a day and time.', true); return; }
+      if (chosenProduct().sessions === 1 && !chosenSlot()) { setStatus(one, 'Please choose a day and time.', true); return; }
       if (!checkValidity(one)) return;
       busy(one, true, 'Please wait…'); setStatus(one, '');
       post('/api/one-to-one', formData(one)).then(function (r) {
@@ -426,6 +438,76 @@
         bookingBox.innerHTML = '<p>We couldn\'t load your booking just now. If you completed the payment, it has been received — we\'ll email you. Questions? ' + esc(EMAIL) + '</p>';
       });
     }
+  }
+
+  // ── A parent's block of 1:1 sessions: what's left, and booking the next one ──
+  var mine = document.getElementById('my-sessions');
+  if (mine && Y.oneToOne) {
+    var mref = params.get('ref');
+    var mTaken = [], mToday = Y.ukToday(), mNote = '';
+    var loadMine = function () {
+      return Promise.all([
+        fetch('/api/one-to-one/block?ref=' + encodeURIComponent(mref)).then(function (r) { if (!r.ok) throw new Error(); return r.json(); }),
+        fetch('/api/one-to-one/availability').then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; })
+      ]).then(function (out) {
+        mTaken = out[1].taken || [];
+        if (/^\d{4}-\d{2}-\d{2}$/.test(out[1].today || '')) mToday = out[1].today;
+        renderMine(out[0]);
+      }).catch(function () {
+        mine.innerHTML = '<div class="result-box"><p>We couldn\'t find these sessions. Please use the link from your confirmation email, or contact ' + esc(EMAIL) + '.</p></div>';
+      });
+    };
+    var renderMine = function (b) {
+      var booked = b.sessions.length
+        ? '<ul class="book-path-points" style="margin:12px 0 0;">' + b.sessions.map(function (s) { return '<li' + (s.past ? ' style="opacity:0.6;"' : '') + '>' + esc(s.when) + '</li>'; }).join('') + '</ul>'
+        : '<p>None booked yet.</p>';
+      var picker = !b.canBook ? '' :
+        '<form id="block-form" novalidate><fieldset class="form-fieldset"><legend>Book a Session</legend>' +
+        '<div class="choice-grid">' + Y.oneToOne.slots.map(function (s) {
+          return '<label class="choice"><input type="radio" name="slotId" value="' + esc(s.id) + '" required /><strong>' + esc(s.day) + '</strong><span>' + esc(s.time) + '</span></label>';
+        }).join('') + '</div>' +
+        '<div class="form-group" style="margin-top:20px;"><label for="block-date">Date *</label>' +
+        '<select id="block-date" name="sessionDate" required disabled><option value="">Choose a day and time first</option></select>' +
+        '<p style="font-size:0.8rem;margin-top:6px;opacity:0.75;">Dates that are already booked are not shown.</p></div></fieldset>' +
+        '<p class="form-status" role="status" aria-live="polite"></p>' +
+        '<button type="submit" class="btn btn-primary form-submit">Book This Session</button></form>';
+      mine.innerHTML =
+        '<h3>' + esc(b.headline) + '</h3>' +
+        (mNote ? '<p class="form-status" style="margin:12px 0;">' + esc(mNote) + '</p>' : '') +
+        '<p>' + esc(b.message) + '</p>' +
+        '<div class="summary-box" style="margin:20px 0;"><h4>' + esc(b.child) + '\'s Sessions</h4>' +
+        '<p><strong>' + esc(b.product) + '</strong> · ' + esc(b.venue) + '</p>' +
+        '<p>' + (b.total - b.left) + ' of ' + b.total + ' booked · <strong>' + b.left + ' left</strong></p>' + booked + '</div>' +
+        picker +
+        '<p style="font-size:0.85rem;margin-top:20px;opacity:0.8;">Reference: <strong>' + esc(b.reference) + '</strong>. Need to change a session? Email ' + esc(EMAIL) + '. Keep this page\'s link private — anyone who has it can use your sessions.</p>';
+      var form = document.getElementById('block-form');
+      if (!form) return;
+      var sel = form.querySelector('[name=sessionDate]');
+      form.querySelector('.choice-grid').addEventListener('change', function () {
+        var el = form.querySelector('[name=slotId]:checked');
+        var dates = el ? Y.oneToOneDates(el.value, mToday, mTaken) : [];
+        sel.disabled = !dates.length;
+        sel.innerHTML = dates.length
+          ? '<option value="">Choose a date</option>' + dates.map(function (d) { return '<option value="' + esc(d) + '">' + esc(Y.formatDate(d)) + '</option>'; }).join('')
+          : '<option value="">No free dates for this time — please try another</option>';
+      });
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!form.querySelector('[name=slotId]:checked')) { setStatus(form, 'Please choose a day and time.', true); return; }
+        if (!checkValidity(form)) return;
+        busy(form, true, 'Booking…'); setStatus(form, '');
+        var d = formData(form); d.ref = mref;
+        post('/api/one-to-one/block/book', d).then(function (r) {
+          mNote = 'Booked: ' + r.when + '. A confirmation email is on its way.';
+          return loadMine().then(function () { mine.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+        }).catch(function (err) {
+          busy(form, false); setStatus(form, failMsg(err), true);
+          if (err.code === 'slot_taken' || err.code === 'no_sessions_left') { mNote = failMsg(err); loadMine(); }
+        });
+      });
+    };
+    if (!mref) mine.innerHTML = '<div class="result-box"><p>Please open this page using the link in your confirmation email. Lost it? Contact ' + esc(EMAIL) + '.</p></div>';
+    else loadMine();
   }
 
   // ── Return from GoCardless / Stripe: registration status ──

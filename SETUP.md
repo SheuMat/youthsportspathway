@@ -128,7 +128,10 @@ parent picks single session / block of 5 / block of 10, a weekly slot and a date
 ```
 
 - One child per slot: the database refuses a second booking for the same date and time.
-- A block books the **first** session only. YSP arranges the remaining sessions with the parent directly.
+- **Blocks are paid for first, with no day chosen.** After paying, the parent is emailed a private link (`my-sessions.html?ref=…`) showing how many sessions are left. They book one session at a time, any free slot, whenever they like. Each booking emails YSP and the parent. Anyone holding the link can use the sessions, so it is only ever emailed to the parent.
+- In the database a block is one `bookings` row with no date; each session booked from it is its own row with `block_id` set and status `booked`. Sessions left = block size − those rows.
+- Cancelling a block session in admin frees the slot and puts the session back in the block. The parent is not emailed.
+- A `requested` booking (taken while card payments were off) has a **Mark as paid** button in admin for money received another way. For a block this is what emails the parent their booking link.
 - Dates closed for the whole site (Admin → closures with no programme chosen) are not offered.
 - If card payments are not ready (no `STRIPE_SECRET_KEY` or no `STRIPE_WEBHOOK_SECRET`), the form still works: the booking is saved as `requested`, nothing is charged, and YSP is emailed to confirm and arrange payment.
 - Admin → "1:1 bookings" lists them. **Cancel** frees the slot; it does **not** refund — refund in the Stripe dashboard.
