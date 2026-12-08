@@ -65,7 +65,20 @@
 
   // Dates with no sessions: { from: 'YYYY-MM-DD', to: 'YYYY-MM-DD', programmeId?: 'grassroots', day?: 'Monday', reason?: '' }.
   // Managed from the admin page; these are only the defaults.
-  var closures = [];
+  // They decide what members pay: a month with fewer than 4 sessions (8 on two a week) costs less.
+  // Defaults below: the Monday, Thursday and Friday dates with no hall booked at Ecclesfield School,
+  // read from the owner's EDU Lettings bookings on 8 December 2026 (bookings run to 31 August 2027).
+  var closures = [
+    { from: '2026-12-17', to: '2026-12-17', reason: 'No hall' },
+    { from: '2026-12-21', to: '2027-01-01', reason: 'Christmas' },
+    { from: '2027-01-14', to: '2027-01-14', reason: 'No hall' },
+    { from: '2027-01-28', to: '2027-01-28', reason: 'No hall' },
+    { from: '2027-03-11', to: '2027-03-11', reason: 'No hall' },
+    { from: '2027-03-15', to: '2027-03-15', reason: 'No hall' },
+    { from: '2027-03-25', to: '2027-03-25', reason: 'No hall' },
+    { from: '2027-04-22', to: '2027-04-22', reason: 'No hall' },
+    { from: '2027-04-26', to: '2027-04-26', reason: 'No hall' }
+  ];
 
   // Membership billing rules (see api/_lib/membership-billing.js). Managed from the admin page.
   var billingRules = {
