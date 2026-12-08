@@ -8,8 +8,8 @@
  *    and the earliest date GoCardless can collect (estimated, then replaced by the mandate's real
  *    next_possible_charge_date before the parent pays by card).
  *  - Every month from the start date up to the first Direct Debit month is paid upfront by card:
- *      start month  -> price × sessions remaining (from the start date) ÷ sessions in that month
- *      later months -> full monthly price (the same amount the Direct Debit would have taken)
+ *    each month by the same rule as the monthly Direct Debit (see monthlyCharge), counting only the
+ *    sessions from the start date: full price for 4 or more (8 on two a week), price × sessions ÷ 4 (or 8) below.
  *    Sessions are the membership's weekly days on the programme calendar, minus closures.
  *  - Amounts are rounded down to the penny. Upfront totals below the card minimum are waived.
  */
@@ -124,6 +124,9 @@ function estimateEarliestChargeDate(today, rules = DEFAULT_RULES, bankHolidays =
   return addWorkingDays(today, rules.estimateLeadWorkingDays, bankHolidays);
 }
 
+/** Sessions a full month is priced on: 4 for one session a week, 8 for two. */
+const WEEKS_IN_PRICED_MONTH = 4;
+
 function roundPence(numerator, denominator, rounding) {
   // Integer-only: numerator and denominator are integers.
   if (rounding === 'nearest') return Math.floor((2 * numerator + denominator) / (2 * denominator));
@@ -141,6 +144,7 @@ function calculateUpfront({ membershipId, days = [], startDate, firstCollectionD
   const weekdays = membershipDays(membership, days);
   toDate(startDate);
   toDate(firstDd);
+  const minimumSessions = WEEKS_IN_PRICED_MONTH * membership.sessionsPerWeek;
 
   const lines = [];
   const firstDdMonth = monthKey(firstDd);
@@ -149,14 +153,15 @@ function calculateUpfront({ membershipId, days = [], startDate, firstCollectionD
     const all = sessionsInMonth(membership.programmeId, weekdays, key, closures);
     const covered = all.filter((d) => d >= startDate);
     const fullMonth = startDate <= firstOfMonth(key);
-    let amountPence;
-    if (fullMonth) amountPence = price;
-    else if (all.length === 0) amountPence = 0;
-    else amountPence = roundPence(price * covered.length, all.length, rules.rounding);
+    // Same rule as the monthly Direct Debit: full price for the minimum (4 or 8) or more, pro rata below it.
+    const amountPence = covered.length >= minimumSessions
+      ? price
+      : roundPence(price * covered.length, minimumSessions, rules.rounding);
     lines.push({
       month: key,
       fullMonth,
       sessionsInMonth: all.length,
+      minimumSessions,
       sessionsCovered: covered.length,
       coveredSessionDates: covered,
       amountPence
@@ -180,9 +185,6 @@ function calculateUpfront({ membershipId, days = [], startDate, firstCollectionD
     coveredTo: lines.length ? addDays(firstDd, -1) : null
   };
 }
-
-/** Sessions a full month is priced on: 4 for one session a week, 8 for two. */
-const WEEKS_IN_PRICED_MONTH = 4;
 
 /**
  * What one member's Direct Debit for a calendar month (`month`: 'YYYY-MM') should be.

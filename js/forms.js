@@ -187,7 +187,7 @@
   function monthName(key) { return new Date(key + '-01T12:00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }); }
   function quoteLines(lines) {
     return lines.map(function (l) {
-      return '<li>' + esc(monthName(l.month)) + ': ' + (l.fullMonth ? 'full month' : esc(l.sessionsCovered + ' of ' + l.sessionsInMonth + ' sessions')) + ' — <strong>' + esc(money(l.amountPence)) + '</strong></li>';
+      return '<li>' + esc(monthName(l.month)) + ': ' + esc(l.sessionsCovered + ' session' + (l.sessionsCovered === 1 ? '' : 's')) + ' — <strong>' + esc(money(l.amountPence)) + '</strong></li>';
     }).join('');
   }
 

@@ -264,7 +264,7 @@ describe('server', () => {
 
     const status = await (await fetch(s.base + '/api/registrations/status?ref=' + row.public_token)).json();
     assert.equal(status.stage, 'payment_due', 'a card payment is due for November before the first Direct Debit');
-    assert.equal(status.upfrontPence, 1800, '3 of 5 November Mondays');
+    assert.equal(status.upfrontPence, 2250, '3 November Mondays left, 3 of 4');
 
     // mandate active; the card payment is still due, so no subscription yet
     w = await webhook(s.base, [{ id: 'EV2', resource_type: 'mandates', action: 'active', links: { mandate: 'MD1' } }]);
