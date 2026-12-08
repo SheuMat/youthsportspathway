@@ -181,6 +181,12 @@
 
   // ── Membership registration ──
   function money(p) { return '£' + (p / 100).toFixed(2); }
+  // The first Direct Debit can be less than the monthly price when sessions are cancelled that month.
+  function firstDdPence(q) { return typeof q.firstMonthPence === 'number' ? q.firstMonthPence : q.monthlyPence; }
+  function firstDdWhy(q) {
+    if (firstDdPence(q) >= q.monthlyPence || typeof q.firstMonthSessions !== 'number') return '';
+    return ' for the ' + q.firstMonthSessions + ' session' + (q.firstMonthSessions === 1 ? '' : 's') + ' running that month';
+  }
   function niceDate(iso, opts) {
     return new Date(iso + 'T12:00:00Z').toLocaleDateString('en-GB', Object.assign({ weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }, opts || {}));
   }
@@ -237,7 +243,7 @@
             : '<p><strong>Nothing to pay by card</strong>' + (q.upfrontWaived ? ' (the small amount for your first sessions is waived)' : '') + '.</p>';
           setSummary(head +
             '<p>First session: <strong>' + esc(niceDate(q.startDate)) + '</strong></p>' + upfront +
-            '<p style="margin-top:8px;">First Direct Debit: <strong>' + esc(money(q.monthlyPence)) + ' on ' + esc(niceDate(q.firstCollectionDate, { year: 'numeric' })) + '</strong>' + (q.firstCollectionEstimated ? ' (we\'ll confirm this once your Direct Debit is set up)' : '') + ', then ' + esc(money(q.monthlyPence)) + ' on the 1st of each month. If sessions are cancelled or we are closed and fewer than ' + esc(String(m.sessionsPerWeek * 4)) + ' sessions run in a month, you pay less that month.</p>');
+            '<p style="margin-top:8px;">First Direct Debit: <strong>' + esc(money(firstDdPence(q))) + ' on ' + esc(niceDate(q.firstCollectionDate, { year: 'numeric' })) + '</strong>' + firstDdWhy(q) + (q.firstCollectionEstimated ? ' (we\'ll confirm this once your Direct Debit is set up)' : '') + ', then ' + esc(money(q.monthlyPence)) + ' on the 1st of each month. If sessions are cancelled or we are closed and fewer than ' + esc(String(m.sessionsPerWeek * 4)) + ' sessions run in a month, you pay less that month.</p>');
         })
         .catch(function () { if (seq === quoteSeq) setSummary(head + '<p>We couldn\'t work out your payments just now. You\'ll see them before you pay anything.</p>'); });
     }
@@ -539,7 +545,7 @@
         '<li>' + esc(s.programme) + ': ' + esc(s.times.join(' and ')) + ', ' + esc(s.venue) + '</li>' +
         '<li>Membership: ' + esc(s.membership) + ' — ' + esc(money(s.monthlyPence)) + ' a month</li>' +
         (s.startDate ? '<li>First session: ' + esc(niceDate(s.startDate)) + '</li>' : '') +
-        (s.firstCollectionDate ? '<li>First Direct Debit: ' + esc(money(s.monthlyPence)) + ' on ' + esc(niceDate(s.firstCollectionDate, { year: 'numeric' })) + ', then on the 1st of each month</li>' : '') +
+        (s.firstCollectionDate ? '<li>First Direct Debit: ' + esc(money(firstDdPence(s))) + ' on ' + esc(niceDate(s.firstCollectionDate, { year: 'numeric' })) + firstDdWhy(s) + ', then ' + esc(money(s.monthlyPence)) + ' on the 1st of each month (less in months when fewer sessions run)</li>' : '') +
         '<li>Reference: ' + esc(s.reference) + '</li></ul>';
     }
     function button(label, onClick) {
