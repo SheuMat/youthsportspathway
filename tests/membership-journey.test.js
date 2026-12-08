@@ -154,6 +154,9 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
     assert.equal(q.body.firstCollectionDate, '2026-12-01');
     assert.equal(q.body.firstCollectionEstimated, true);
     assert.equal(q.body.monthlyPence, 3000);
+    // December has only two Mondays running, so the first Direct Debit is quoted at the reduced amount.
+    assert.equal(q.body.firstMonthPence, 1500);
+    assert.equal(q.body.firstMonthSessions, 2);
     assert.equal((await get(s, '/api/registrations/quote?membershipId=grassroots-1&days=Monday&startDate=2026-11-17')).status, 422);
   });
 
@@ -354,6 +357,7 @@ describe('registering near the end of the month (today = Thu 26 Nov 2026)', () =
     const q = await get(s, '/api/registrations/quote?membershipId=grassroots-2&startDate=2026-11-27');
     assert.equal(q.body.firstCollectionDate, '2027-01-01');
     assert.equal(q.body.upfrontPence, 4236);
+    assert.equal(q.body.firstMonthPence, 5000); // a full month of eight sessions
     const { row } = await register(s, { membershipId: 'grassroots-2', days: ['Monday', 'Friday'], startDate: '2026-11-27' });
     s.gcMock.state.defaultNpcd = '2026-12-04';
     const cur = await authorise(s, row, 'GC-N1');

@@ -99,11 +99,23 @@ function create({ db, config, gc, stripe = null, monthly = null, notify, log = c
     return calc.startDateOptions({ membershipId: m.id, days: memberDays, today: today(), closures: YSP.closures }, rules());
   }
 
+  /** What the first Direct Debit will really be: that month's price after closures, before any swaps. */
+  function firstMonth(membershipId, days, firstDate, pricePence) {
+    if (!firstDate) return { firstMonthPence: null, firstMonthSessions: null };
+    try {
+      const c = calc.monthlyCharge({ membershipId, days, month: firstDate.slice(0, 7), closures: YSP.closures, monthlyPricePence: pricePence }, rules());
+      return { firstMonthPence: c.amountPence, firstMonthSessions: c.sessions };
+    } catch (_) {
+      return { firstMonthPence: pricePence, firstMonthSessions: null };
+    }
+  }
+
   function summarise(q, m) {
     return {
       membership: m.name,
       days: q.days,
       monthlyPence: q.ongoingMonthlyPence,
+      ...firstMonth(m.id, q.days, q.firstCollectionDate, q.ongoingMonthlyPence),
       startDate: q.startDate,
       firstCollectionDate: q.firstCollectionDate,
       firstCollectionEstimated: q.firstCollectionEstimated,
@@ -439,6 +451,7 @@ function create({ db, config, gc, stripe = null, monthly = null, notify, log = c
       times: p ? daysOf(r).map((d) => { const s = p.sessions.find((x) => x.day === d); return s ? `${d} ${s.time}` : d; }) : daysOf(r),
       venue: YSP.venue.short,
       monthlyPence: r.amount_pence,
+      ...firstMonth(r.membership_id, daysOf(r), r.first_collection_date, r.amount_pence),
       startDate: r.start_date,
       upfrontPence: r.upfront_pence,
       upfrontStatus: r.upfront_status,
