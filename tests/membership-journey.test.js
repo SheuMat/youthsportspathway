@@ -217,7 +217,7 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
     assert.equal(r.status, 400);
   });
 
-  test('payment confirmed by Stripe webhook → subscription on the 1st → active, confirmation email', async () => {
+  test('payment confirmed by Stripe webhook → active with no fixed subscription, confirmation email', async () => {
     const sessionId = (await s.db.get('SELECT stripe_checkout_session_id AS id FROM registrations WHERE id = ?', paid.id)).id;
     const session = s.stMock.pay(sessionId);
     const r = await stripeWebhook(s, { id: 'evt_paid', type: 'checkout.session.completed', data: { object: session } });
@@ -227,22 +227,19 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
     assert.equal(cur.stripe_customer_id, 'cus_' + sessionId);
     assert.equal(cur.stripe_payment_intent_id, 'pi_' + sessionId);
     assert.equal(cur.registration_status, 'active');
-    const subs = subCalls(s);
-    assert.equal(subs.length, 1);
-    assert.deepEqual(
-      [subs[0].body.subscriptions.amount, subs[0].body.subscriptions.day_of_month, subs[0].body.subscriptions.start_date, subs[0].body.subscriptions.interval_unit],
-      [3000, 1, '2026-12-01', 'monthly']);
+    assert.equal(subCalls(s).length, 0, 'the amount varies month to month, so no fixed subscription is created');
+    assert.deepEqual([cur.subscription_status, cur.first_collection_date, cur.gc_subscription_id], ['monthly', '2026-12-01', null]);
     const mail = s.sent.find((m) => m.to === 'sam@example.com' && /confirmed/.test(m.subject));
-    for (const want of [/Player: Alex Parent/, /Grassroots Basketball/, /Mondays, 5:00pm/, /£30\.00 a month/, /£18\.00 paid by card/, /Tuesday, 1 December 2026/, /info@youthsportspathway\.co\.uk/]) assert.match(mail.text, want);
+    for (const want of [/Player: Alex Parent/, /Grassroots Basketball/, /Mondays, 5:00pm/, /£30\.00 a month/, /£18\.00 paid by card/, /Tuesday, 1 December 2026/, /fewer than 4 sessions run, you pay less/, /info@youthsportspathway\.co\.uk/]) assert.match(mail.text, want);
     assert.equal((await status(s, cur)).stage, 'active');
   });
 
-  test('duplicate Stripe deliveries are ignored and never create a second subscription', async () => {
+  test('duplicate Stripe deliveries are ignored and never activate twice', async () => {
     const sessionId = (await s.db.get('SELECT stripe_checkout_session_id AS id FROM registrations WHERE id = ?', paid.id)).id;
     const r = await stripeWebhook(s, { id: 'evt_paid', type: 'checkout.session.completed', data: { object: s.stMock.sessions[sessionId] } });
     assert.deepEqual(r.body, { duplicate: true });
     await stripeWebhook(s, { id: 'evt_paid_again', type: 'checkout.session.completed', data: { object: s.stMock.sessions[sessionId] } });
-    assert.equal(subCalls(s).length, 1);
+    assert.equal(s.sent.filter((m) => m.to === 'sam@example.com' && /Alex Parent's YSP membership is confirmed/.test(m.subject)).length, 1);
     assert.deepEqual((await post(s, '/api/registrations/checkout', { ref: paid.public_token })).body, { already: true });
   });
 
@@ -314,16 +311,14 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
     assert.ok(s.sent.some((m) => m.to === 'ysp' && /Direct Debit cancelled/.test(m.subject)));
   });
 
-  test('no upfront payment needed: subscription is created as soon as the Direct Debit exists', async () => {
+  test('no upfront payment needed: the membership is active as soon as the Direct Debit exists', async () => {
     await setSettings(s, { billingRules: { ...YSP.defaults.billingRules, minimumCardChargePence: 1000 } }); // £6 for one session is waived
     try {
       const { row } = await register(s, { childName: 'Gus', startDate: '2026-11-30' });
-      const before = subCalls(s).length;
       const cur = await authorise(s, row, 'GC-6');
       assert.equal(cur.upfront_status, 'not_required');
       assert.equal(cur.registration_status, 'active');
-      assert.equal(subCalls(s).length, before + 1);
-      assert.equal(subCalls(s).at(-1).body.subscriptions.start_date, '2026-12-01');
+      assert.equal(cur.first_collection_date, '2026-12-01');
       assert.ok(s.sent.some((m) => m.to === 'sam@example.com' && /Gus's YSP membership is confirmed/.test(m.subject)));
     } finally { await setSettings(s, YSP.defaults); }
   });
@@ -358,16 +353,16 @@ describe('registering near the end of the month (today = Thu 26 Nov 2026)', () =
   test('1 December is too soon, so the card covers the rest of November and all of December', async () => {
     const q = await get(s, '/api/registrations/quote?membershipId=grassroots-2&startDate=2026-11-27');
     assert.equal(q.body.firstCollectionDate, '2027-01-01');
-    assert.equal(q.body.upfrontPence, 6111);
+    assert.equal(q.body.upfrontPence, 4236);
     const { row } = await register(s, { membershipId: 'grassroots-2', days: ['Monday', 'Friday'], startDate: '2026-11-27' });
     s.gcMock.state.defaultNpcd = '2026-12-04';
     const cur = await authorise(s, row, 'GC-N1');
-    assert.equal(cur.upfront_pence, 6111);
+    assert.equal(cur.upfront_pence, 4236);
     assert.equal(cur.covered_to, '2026-12-31');
     const co = await post(s, '/api/registrations/checkout', { ref: cur.public_token });
     const session = s.stMock.pay(co.body.url.split('/').pop());
     await stripeWebhook(s, { id: 'evt_n1', type: 'checkout.session.completed', data: { object: session } });
-    const sub = subCalls(s).at(-1).body.subscriptions;
-    assert.deepEqual([sub.amount, sub.start_date, sub.day_of_month], [5000, '2027-01-01', 1]);
+    const done = await s.db.get('SELECT * FROM registrations WHERE id = ?', row.id);
+    assert.deepEqual([done.registration_status, done.amount_pence, done.first_collection_date], ['active', 5000, '2027-01-01']);
   });
 });

@@ -281,23 +281,18 @@ describe('server', () => {
     const auth = { Authorization: 'Bearer ' + ADMIN };
     let a = await postJson(s.base, `/api/admin/registrations/${row.id}/subscribe`, {}, auth);
     assert.equal(a.status, 200);
-    const subCall = s.mock.calls.filter((c) => c.path === '/subscriptions');
-    assert.equal(subCall.length, 1);
-    assert.equal(subCall[0].body.subscriptions.amount, 3000);
-    assert.equal(subCall[0].body.subscriptions.interval_unit, 'monthly');
-    assert.equal(subCall[0].body.subscriptions.links.mandate, 'MD1');
-    assert.match(subCall[0].headers['Idempotency-Key'], /^ysp-sub-YSPM-/);
+    assert.equal(a.body.activated, true);
     a = await postJson(s.base, `/api/admin/registrations/${row.id}/subscribe`, {}, auth);
     assert.equal(a.body.already, true);
-    assert.equal(s.mock.calls.filter((c) => c.path === '/subscriptions').length, 1, 'no duplicate subscription');
+    assert.equal(s.mock.calls.filter((c) => c.path === '/subscriptions').length, 0, 'no fixed subscription: each month is collected from the admin page');
     cur = (await s.db.get('SELECT * FROM registrations WHERE id = ?', row.id));
     assert.equal(cur.registration_status, 'active');
 
     // payment confirmed then a failure
-    s.mock.state.payments.PM1 = { id: 'PM1', status: 'confirmed', amount: 3000, charge_date: '2026-12-01', links: { mandate: 'MD1', subscription: cur.gc_subscription_id } };
+    s.mock.state.payments.PM1 = { id: 'PM1', status: 'confirmed', amount: 3000, charge_date: '2026-12-01', links: { mandate: 'MD1' } };
     await webhook(s.base, [{ id: 'EV3', resource_type: 'payments', action: 'confirmed', links: { payment: 'PM1' } }]);
     assert.equal((await s.db.get('SELECT payment_status FROM registrations WHERE id = ?', row.id)).payment_status, 'confirmed');
-    s.mock.state.payments.PM2 = { id: 'PM2', status: 'failed', amount: 3000, charge_date: '2027-01-01', links: { mandate: 'MD1', subscription: cur.gc_subscription_id } };
+    s.mock.state.payments.PM2 = { id: 'PM2', status: 'failed', amount: 3000, charge_date: '2027-01-01', links: { mandate: 'MD1' } };
     await webhook(s.base, [{ id: 'EV4', resource_type: 'payments', action: 'failed', links: { payment: 'PM2' }, details: { cause: 'insufficient_funds' } }]);
     assert.equal((await s.db.get('SELECT payment_status FROM registrations WHERE id = ?', row.id)).payment_status, 'failed');
     assert.ok(s.app.notify.sent.some((m) => /Payment failed/.test(m.subject)));

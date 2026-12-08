@@ -72,6 +72,18 @@ function client({ accessToken, apiBase }, fetchImpl = fetch) {
         throw err;
       }
     },
+    /** One-off payment against a mandate (used for each month's membership payment). */
+    async createPayment(params, key) {
+      try {
+        return (await request('POST', '/payments', { payments: params }, key)).payments;
+      } catch (err) {
+        // Retried with the same idempotency key: return the original payment, never a second one.
+        if (err instanceof GoCardlessError && err.status === 409 && err.conflictingResourceId) {
+          return this.getPayment(err.conflictingResourceId);
+        }
+        throw err;
+      }
+    },
     async cancelSubscription(id) {
       return (await request('POST', `/subscriptions/${encodeURIComponent(id)}/actions/cancel`, { data: {} })).subscriptions;
     }

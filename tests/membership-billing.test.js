@@ -51,18 +51,18 @@ describe('first Direct Debit date', () => {
   });
 });
 
-describe('upfront payment (worked examples from the proposal)', () => {
-  test('A: mid-month, one session: 2 of 5 Mondays = £12.00', () => {
+describe('upfront payment (each month costed, then shared across the sessions running that month)', () => {
+  test('A: mid-month, one session a week: 2 of 5 Mondays = £12.00', () => {
     const q = B.quote({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-11-23', today: '2026-11-17' });
     assert.equal(q.totalPence, 1200);
     assert.deepEqual(q.lines[0].coveredSessionDates, ['2026-11-23', '2026-11-30']);
   });
 
-  test('B: near month end, two sessions, 1st too close: £11.11 + full December £50 = £61.11', () => {
+  test('B: near month end, two a week, 1st too close: £11.11 + a five-session December £31.25 = £42.36', () => {
     const q = B.quote({ membershipId: 'grassroots-2', startDate: '2026-11-27', today: '2026-11-26', closures: XMAS });
     assert.deepEqual(q.lines.map((l) => [l.month, l.sessionsCovered, l.sessionsInMonth, l.amountPence]),
-      [['2026-11', 2, 9, 1111], ['2026-12', 5, 5, 5000]]);
-    assert.equal(pounds(q.totalPence), '61.11');
+      [['2026-11', 2, 9, 1111], ['2026-12', 5, 5, 3125]]);
+    assert.equal(pounds(q.totalPence), '42.36');
     assert.equal(q.coveredTo, '2026-12-31');
   });
 
@@ -86,16 +86,28 @@ describe('upfront payment (worked examples from the proposal)', () => {
     assert.equal(q.coveredFrom, null);
   });
 
-  test('five-session month is prorated over five', () => {
-    const q = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2027-03-15', firstCollectionDate: '2027-04-01' });
-    assert.deepEqual([q.lines[0].sessionsCovered, q.lines[0].sessionsInMonth, q.totalPence], [3, 5, 1800]);
+  test('five-session month is shared over five', () => {
+    const three = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2027-03-15', firstCollectionDate: '2027-04-01' });
+    assert.deepEqual([three.lines[0].sessionsCovered, three.lines[0].sessionsInMonth, three.totalPence], [3, 5, 1800]);
+    const four = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2027-03-08', firstCollectionDate: '2027-04-01' });
+    assert.deepEqual([four.lines[0].sessionsCovered, four.totalPence], [4, 2400]);
+  });
+
+  test('closure month: the reduced month cost is what gets shared, so a joiner never pays more than a member', () => {
+    const joiner = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-12-07', firstCollectionDate: '2027-01-01', closures: XMAS });
+    const member = B.monthlyCharge({ membershipId: 'grassroots-1', days: ['Monday'], month: '2026-12', closures: XMAS });
+    assert.equal(joiner.totalPence, 1500);
+    assert.equal(joiner.totalPence, member.amountPence);
+    const late = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-12-14', firstCollectionDate: '2027-01-01', closures: XMAS });
+    assert.equal(late.totalPence, 750, '£15 month, 1 of 2 sessions');
   });
 
   test('rounds down to the penny using integer maths', () => {
     const q = B.calculateUpfront({ membershipId: 'grassroots-2', startDate: '2026-11-30', firstCollectionDate: '2026-12-01' });
     assert.deepEqual([q.lines[0].sessionsCovered, q.lines[0].sessionsInMonth], [1, 9]);
     assert.equal(q.totalPence, 555, '£50 × 1/9 = £5.555… -> £5.55');
-    assert.ok(Number.isInteger(q.totalPence));
+    const odd = B.calculateUpfront({ membershipId: 'grassroots-1', days: ['Monday'], startDate: '2026-11-30', firstCollectionDate: '2026-12-01', monthlyPricePence: 3333 });
+    assert.equal(odd.totalPence, 666, '£33.33 × 1/5 = £6.666 -> £6.66');
   });
 
   test('waives totals below the card minimum', () => {
@@ -136,6 +148,69 @@ describe('no month is charged twice', () => {
         }
       }
     }
+  });
+});
+
+describe('monthly Direct Debit amount (full price at 4 or 8 sessions, reduced below that)', () => {
+  const charge = (membershipId, days, month, closures = []) => B.monthlyCharge({ membershipId, days, month, closures });
+
+  test('one session a week: full price for four sessions, and no extra for five', () => {
+    const four = charge('grassroots-1', ['Friday'], '2026-11');
+    assert.equal(four.sessions, 4);
+    assert.equal(four.amountPence, 3000);
+    assert.equal(four.reduced, false);
+    const five = charge('grassroots-1', ['Monday'], '2026-11');
+    assert.equal(five.sessions, 5);
+    assert.equal(five.amountPence, 3000);
+  });
+
+  test('one session a week: a five-session month that loses one still pays full price', () => {
+    const c = charge('grassroots-1', ['Monday'], '2026-11', [{ date: '2026-11-09' }]);
+    assert.equal(c.sessions, 4);
+    assert.equal(c.amountPence, 3000);
+    assert.equal(c.reduced, false);
+  });
+
+  test('one session a week: under four sessions is price x sessions / 4', () => {
+    const three = charge('grassroots-1', ['Friday'], '2026-11', [{ date: '2026-11-13' }]);
+    assert.equal(three.sessions, 3);
+    assert.equal(three.minimumSessions, 4);
+    assert.equal(pounds(three.amountPence), '22.50');
+    assert.equal(three.reduced, true);
+    const xmas = charge('grassroots-1', ['Monday'], '2026-12', XMAS);
+    assert.deepEqual(xmas.sessionDates, ['2026-12-07', '2026-12-14']);
+    assert.equal(pounds(xmas.amountPence), '15.00');
+  });
+
+  test('two sessions a week: full price for eight or more, price x sessions / 8 below', () => {
+    assert.equal(charge('grassroots-2', [], '2027-02').sessions, 8);
+    assert.equal(charge('grassroots-2', [], '2027-02').amountPence, 5000);
+    assert.equal(charge('grassroots-2', [], '2026-11').sessions, 9);
+    assert.equal(charge('grassroots-2', [], '2026-11').amountPence, 5000);
+    const seven = charge('grassroots-2', [], '2027-02', [{ date: '2027-02-15' }]);
+    assert.equal(seven.sessions, 7);
+    assert.equal(pounds(seven.amountPence), '43.75');
+    const xmas = charge('grassroots-2', [], '2026-12', XMAS);
+    assert.equal(xmas.sessions, 5);
+    assert.equal(pounds(xmas.amountPence), '31.25');
+  });
+
+  test('a month with no sessions costs nothing', () => {
+    const c = charge('grassroots-1', ['Monday'], '2027-02', [{ from: '2027-02-01', to: '2027-02-28' }]);
+    assert.equal(c.sessions, 0);
+    assert.equal(c.amountPence, 0);
+  });
+
+  test('a closure for one programme leaves the other at full price', () => {
+    const devOnly = [{ from: '2027-02-01', to: '2027-02-14', programmeId: 'development' }];
+    assert.equal(charge('grassroots-1', ['Monday'], '2027-02', devOnly).amountPence, 3000);
+  });
+
+  test('part pennies round down, and bad input is refused', () => {
+    const c = B.monthlyCharge({ membershipId: 'grassroots-1', days: ['Friday'], month: '2026-11', closures: [{ date: '2026-11-13' }], monthlyPricePence: 3333 });
+    assert.equal(c.amountPence, 2499);
+    assert.throws(() => charge('grassroots-1', ['Monday'], '2026-13'));
+    assert.throws(() => charge('nope', ['Monday'], '2026-11'));
   });
 });
 

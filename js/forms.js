@@ -187,7 +187,7 @@
   function monthName(key) { return new Date(key + '-01T12:00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }); }
   function quoteLines(lines) {
     return lines.map(function (l) {
-      return '<li>' + esc(monthName(l.month)) + ': ' + (l.fullMonth ? 'full month' : esc(l.sessionsCovered + ' of ' + l.sessionsInMonth + ' sessions')) + ' — <strong>' + esc(money(l.amountPence)) + '</strong></li>';
+      return '<li>' + esc(monthName(l.month)) + ': ' + esc(l.fullMonth ? 'full month, ' + l.sessionsCovered + ' session' + (l.sessionsCovered === 1 ? '' : 's') : l.sessionsCovered + ' of ' + l.sessionsInMonth + ' sessions') + ' — <strong>' + esc(money(l.amountPence)) + '</strong></li>';
     }).join('');
   }
 
@@ -237,7 +237,7 @@
             : '<p><strong>Nothing to pay by card</strong>' + (q.upfrontWaived ? ' (the small amount for your first sessions is waived)' : '') + '.</p>';
           setSummary(head +
             '<p>First session: <strong>' + esc(niceDate(q.startDate)) + '</strong></p>' + upfront +
-            '<p style="margin-top:8px;">First Direct Debit: <strong>' + esc(money(q.monthlyPence)) + ' on ' + esc(niceDate(q.firstCollectionDate, { year: 'numeric' })) + '</strong>' + (q.firstCollectionEstimated ? ' (we\'ll confirm this once your Direct Debit is set up)' : '') + ', then ' + esc(money(q.monthlyPence)) + ' on the 1st of each month.</p>');
+            '<p style="margin-top:8px;">First Direct Debit: <strong>' + esc(money(q.monthlyPence)) + ' on ' + esc(niceDate(q.firstCollectionDate, { year: 'numeric' })) + '</strong>' + (q.firstCollectionEstimated ? ' (we\'ll confirm this once your Direct Debit is set up)' : '') + ', then ' + esc(money(q.monthlyPence)) + ' on the 1st of each month. If sessions are cancelled or we are closed and fewer than ' + esc(String(m.sessionsPerWeek * 4)) + ' sessions run in a month, you pay less that month.</p>');
         })
         .catch(function () { if (seq === quoteSeq) setSummary(head + '<p>We couldn\'t work out your payments just now. You\'ll see them before you pay anything.</p>'); });
     }
