@@ -145,6 +145,13 @@ function oneToOne(b, today = YSP.ukToday()) {
   const c = new Checker();
   const product = YSP.getOneToOneProduct(str(b.productId, 30));
   if (!product) c.fail('productId', 'Please choose a single session or a block.');
+  // A block is paid for first; the parent then books each session when it suits them.
+  const when = product && product.sessions > 1 ? { slot: null, sessionDate: '' } : slotAndDate(b, c, today);
+  const pc = parentChild(b, c, YSP.oneToOne);
+  return { c, v: { product, ...when, ...pc } };
+}
+
+function slotAndDate(b, c, today) {
   const slot = YSP.getOneToOneSlot(str(b.slotId, 30));
   if (!slot) c.fail('slotId', 'Please choose a day and time.');
   const date = str(b.sessionDate, 10);
@@ -152,8 +159,13 @@ function oneToOne(b, today = YSP.ukToday()) {
   else if (slot && !YSP.oneToOneDates(slot.id, today, []).includes(date)) {
     c.fail('sessionDate', date <= today ? 'Please choose a future date.' : `Please choose a ${slot.day} within the next ${YSP.oneToOne.bookAheadDays / 7} weeks when sessions are running.`);
   }
-  const pc = parentChild(b, c, YSP.oneToOne);
-  return { c, v: { product, slot, sessionDate: date, ...pc } };
+  return { slot, sessionDate: date };
+}
+
+/** One session booked out of a block that has already been paid for. */
+function blockSession(b, today = YSP.ukToday()) {
+  const c = new Checker();
+  return { c, v: slotAndDate(b, c, today) };
 }
 
 /** Normalised keys used to spot repeat free-taster bookings. */
@@ -167,4 +179,4 @@ function phoneKey(phone) {
   return d;
 }
 
-module.exports = { enquiry, taster, registration, oneToOne, str, YSP, childKey, phoneKey };
+module.exports = { enquiry, taster, registration, oneToOne, blockSession, str, YSP, childKey, phoneKey };

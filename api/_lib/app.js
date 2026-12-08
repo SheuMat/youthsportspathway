@@ -222,8 +222,26 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
       // What the booking form needs: which slots are gone, and whether card payment is on. Holds no personal data.
       return send(res, 200, { today: validate.YSP.ukToday(now()), taken: bookings ? await bookings.taken() : [], cardPayments: Boolean(bookings && bookings.cardReady()) });
     }
-    const st = bookings ? await bookings.publicStatus(String(url.searchParams.get('ref') || '').slice(0, 64)) : null;
+    const ref = String(url.searchParams.get('ref') || '').slice(0, 64);
+    const st = !bookings ? null : url.pathname === '/api/one-to-one/block' ? await bookings.blockStatus(ref) : await bookings.publicStatus(ref);
     return st ? send(res, 200, st) : send(res, 404, { error: 'Not found' });
+  }
+  /** A parent who lost their booking link asks for it again. The answer is the same whether or not the address is known. */
+  async function postBlockResend(req, res) {
+    const b = await readJson(req);
+    const email = validate.str(b.email, 200).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 422, { error: 'Please enter the email address you booked with.', fields: { email: 'Please enter a valid email address.' } });
+    if (bookings && !b.website) await bookings.resendLinksTo(email);
+    send(res, 200, { ok: true, message: 'Thanks. If that address has a paid block of 1:1 sessions, we\'ve just emailed the booking link to it. Please check your inbox and junk folder.' });
+  }
+  /** A parent books one session out of a block they have already paid for. The private link (`ref`) is their proof. */
+  async function postBlockSession(req, res) {
+    const b = await readJson(req);
+    if (!bookings) return send(res, 404, { error: 'Not found' });
+    const { c, v } = validate.blockSession(b, validate.YSP.ukToday(now()));
+    if (!c.ok) return invalid(res, c);
+    const out = await bookings.bookFromBlock(String(b.ref || '').slice(0, 64), v);
+    send(res, 201, { ok: true, ...out });
   }
 
   // Membership journey helpers used by the Book Now page and the confirmation page.
@@ -321,7 +339,7 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
         gocardless: { enabled: config.gocardless.enabled, environment: config.gocardless.environment, problems: config.gocardless.problems },
         stripe: { enabled: Boolean(stripe), mode: config.stripe.mode, webhookConfigured: config.stripe.webhookConfigured, problems: config.stripe.problems },
         emailConfigured: notify.configured,
-        bookings: await db.all('SELECT id, reference, status, product_id, sessions, amount_pence, slot_id, session_date, parent_name, parent_email, parent_phone, child_name, child_age, emergency_name, emergency_phone, medical_info, consent_photo, notes, paid_at, created_at FROM bookings ORDER BY id DESC LIMIT 300'),
+        bookings: await db.all('SELECT id, reference, status, product_id, sessions, amount_pence, slot_id, session_date, block_id, parent_name, parent_email, parent_phone, child_name, child_age, emergency_name, emergency_phone, medical_info, consent_photo, notes, paid_at, created_at FROM bookings ORDER BY id DESC LIMIT 300'),
         enquiries: await db.all('SELECT * FROM enquiries ORDER BY id DESC LIMIT 200'),
         tasters: await db.all('SELECT * FROM tasters ORDER BY id DESC LIMIT 200'),
         registrations: await db.all('SELECT id, reference, membership_id, programme_id, days, amount_pence, parent_name, parent_email, parent_phone, child_name, child_age, notes, marketing_consent, existing_direct_debit, registration_status, mandate_status, subscription_status, payment_status, gc_mandate_id, gc_subscription_id, created_at, updated_at FROM registrations ORDER BY id DESC LIMIT 500'),
@@ -344,8 +362,8 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
       }
       return send(res, 200, { ok: true });
     }
-    if (req.method === 'POST' && (m = /^\/api\/admin\/bookings\/(\d+)\/cancel$/.exec(p))) {
-      const out = await bookings.cancel(Number(m[1]));
+    if (req.method === 'POST' && (m = /^\/api\/admin\/bookings\/(\d+)\/(cancel|mark-paid|resend-link)$/.exec(p))) {
+      const out = await { cancel: bookings.cancel, 'mark-paid': bookings.markPaidByAdmin, 'resend-link': bookings.resendLink }[m[2]](Number(m[1]));
       return send(res, 200, { ok: true, ...out });
     }
     if (req.method === 'POST' && (m = /^\/api\/admin\/registrations\/(\d+)\/(subscribe|cancel|status)$/.exec(p))) {
@@ -402,8 +420,8 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
           if (handled !== null) return handled;
           return send(res, 405, { error: 'Method not allowed' });
         }
-        if (url.pathname === '/api/one-to-one/availability' || url.pathname === '/api/one-to-one/status') return await oneToOneRoutes(req, res, url);
-        const routes = { '/api/enquiries': postEnquiry, '/api/tasters': postTaster, '/api/registrations': postRegistration, '/api/one-to-one': postOneToOne };
+        if (['/api/one-to-one/availability', '/api/one-to-one/status', '/api/one-to-one/block'].includes(url.pathname)) return await oneToOneRoutes(req, res, url);
+        const routes = { '/api/enquiries': postEnquiry, '/api/tasters': postTaster, '/api/registrations': postRegistration, '/api/one-to-one': postOneToOne, '/api/one-to-one/block/book': postBlockSession, '/api/one-to-one/block/resend': postBlockResend };
         const fn = routes[url.pathname];
         if (!fn) return send(res, 404, { error: 'Not found' });
         if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' }, { Allow: 'POST' });

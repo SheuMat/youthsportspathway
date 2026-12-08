@@ -166,16 +166,36 @@
       ];
     }).forEach(function (n) { out.appendChild(n); });
 
-    (d.bookings || []).forEach(function (r) {
+    // A block is one row with no date; each session booked from it is its own row pointing back at it.
+    var allBookings = d.bookings || [], blockRef = {}, blockUsed = {};
+    allBookings.forEach(function (r) {
+      blockRef[r.id] = r.reference;
+      if (r.block_id && r.status !== 'cancelled') blockUsed[r.block_id] = (blockUsed[r.block_id] || 0) + 1;
+    });
+    allBookings.forEach(function (r) {
       var slot = window.YSP.getOneToOneSlot(r.slot_id);
-      r.when = r.session_date + (slot ? ' ' + slot.day + ' ' + slot.time : ' ' + r.slot_id);
-      r.price = window.YSP.formatPrice(r.amount_pence || 0);
-      r.what = r.sessions > 1 ? 'Block of ' + r.sessions + ' (first session shown)' : 'Single session';
+      var isBlock = r.sessions > 1 && !r.session_date;
+      r.when = isBlock ? (blockUsed[r.id] || 0) + ' of ' + r.sessions + ' sessions booked' : r.session_date + (slot ? ' ' + slot.day + ' ' + slot.time : ' ' + r.slot_id);
+      r.price = r.block_id ? 'In block' : window.YSP.formatPrice(r.amount_pence || 0);
+      r.what = r.block_id ? 'Session from block ' + (blockRef[r.block_id] || '') : isBlock ? 'Block of ' + r.sessions : r.sessions > 1 ? 'Block of ' + r.sessions + ' (first session shown)' : 'Single session';
+      r.isBlock = isBlock;
     });
     table('1:1 bookings', [['Ref', 'reference'], ['Status', 'status'], ['Booking', 'what'], ['Price', 'price'], ['Session', 'when'], ['Child', 'child_name'], ['Age', 'child_age'], ['Parent', 'parent_name'], ['Email', 'parent_email'], ['Phone', 'parent_phone'], ['Emergency', 'emergency_phone'], ['Medical', 'medical_info'], ['Photos', 'consent_photo'], ['Notes', 'notes'], ['Paid at', 'paid_at']], d.bookings || [], function (r) {
-      if (r.status !== 'paid' && r.status !== 'requested' && r.status !== 'pending_payment') return [];
-      return [el('button', { onclick: act('POST', '/api/admin/bookings/' + r.id + '/cancel', null,
-        'Cancel this booking and free the slot?' + (r.status === 'paid' ? ' This does NOT refund the card payment — refund it in your Stripe dashboard if needed.' : '')) }, ['Cancel'])];
+      if (['paid', 'requested', 'pending_payment', 'booked'].indexOf(r.status) === -1) return [];
+      var a = [];
+      if (r.status === 'requested') {
+        a.push(el('button', { onclick: act('POST', '/api/admin/bookings/' + r.id + '/mark-paid', null,
+          'Mark this as paid? Only do this once you have the money. The parent is emailed a confirmation' + (r.isBlock ? ' with their private link to book each session.' : '.')) }, ['Mark as paid']));
+      }
+      if (r.isBlock && r.status === 'paid') {
+        a.push(el('button', { onclick: act('POST', '/api/admin/bookings/' + r.id + '/resend-link', null,
+          'Email this parent their private link to book sessions again? It goes to ' + r.parent_email + '.') }, ['Resend link']));
+      }
+      var ask = r.block_id ? 'Cancel this session? The slot is freed and the session goes back into the parent\'s block so they can book another. The parent is NOT emailed — let them know.'
+        : r.isBlock ? 'Cancel this whole block? The parent won\'t be able to book any more sessions from it. Sessions already booked stay booked unless you cancel them too.' + (r.status === 'paid' ? ' This does NOT refund the payment.' : '')
+          : 'Cancel this booking and free the slot?' + (r.status === 'paid' ? ' This does NOT refund the card payment — refund it in your Stripe dashboard if needed.' : '');
+      a.push(el('button', { onclick: act('POST', '/api/admin/bookings/' + r.id + '/cancel', null, ask) }, ['Cancel']));
+      return a;
     }).forEach(function (n) { out.appendChild(n); });
 
     table('Registrations', [['Ref', 'reference'], ['Registration', 'registration_status'], ['Mandate', 'mandate_status'], ['Subscription', 'subscription_status'], ['Last payment', 'payment_status'], ['Membership', 'membership_id'], ['Days', 'days'], ['Child', 'child_name'], ['Age', 'child_age'], ['Parent', 'parent_name'], ['Email', 'parent_email'], ['Phone', 'parent_phone'], ['Existing DD', 'existing_direct_debit'], ['Created', 'created_at']], d.registrations, function (r) {

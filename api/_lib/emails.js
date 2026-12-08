@@ -182,6 +182,14 @@ function registrationToParent(v, reference, message) {
 
 function oneToOneLines(v) {
   const block = v.product.sessions > 1;
+  // A block with no date: paid for up front, each session booked later by the parent.
+  if (block && !v.sessionDate) {
+    return [
+      `Booking: ${v.product.name} — ${YSP.formatPrice(v.product.amountPence)}`,
+      `Sessions: ${v.product.sessions}, each one booked by the parent when it suits them`,
+      `Venue: ${venue()}`
+    ];
+  }
   return [
     `Booking: ${v.product.name} — ${YSP.formatPrice(v.product.amountPence)}`,
     `${block ? 'First session' : 'Session'}: ${YSP.formatDate(v.sessionDate)}, ${v.slot.time}`,
@@ -193,7 +201,7 @@ function oneToOneLines(v) {
 /** paid: true once Stripe has confirmed the card payment; false for a request with no online payment. */
 function oneToOneToYsp(v, reference, paid) {
   return {
-    subject: `${paid ? 'PAID' : 'Request'} — 1:1 booking ${reference}: ${v.sessionDate} ${v.slot.time}`,
+    subject: `${paid ? 'PAID' : 'Request'} — 1:1 booking ${reference}: ${v.sessionDate ? `${v.sessionDate} ${v.slot.time}` : v.product.name}`,
     text: [
       `${paid ? 'Paid 1:1 booking' : '1:1 booking request (not paid)'} — ${reference}`,
       '',
@@ -202,24 +210,86 @@ function oneToOneToYsp(v, reference, paid) {
       childBlock(v),
       '',
       paid ? 'Paid by card through Stripe. Reply to this email to contact the parent.'
-        : 'Online card payment is not switched on, so NO payment has been taken. Please reply to the parent to confirm the session and arrange payment.'
+        : v.sessionDate ? 'Online card payment is not switched on, so NO payment has been taken. Please reply to the parent to confirm the session and arrange payment.'
+          : 'Online card payment is not switched on, so NO payment has been taken. Please reply to the parent to arrange payment, then press "Mark as paid" on the admin page: that emails them the link to book their sessions.'
+    ].join('\n')
+  };
+}
+
+/** A session booked (or cancelled by YSP) out of a pre-paid block. v: { slot, sessionDate, parentName, childName }, left: sessions still to book. */
+function blockSessionToYsp(v, blockReference, left) {
+  return {
+    subject: `1:1 session booked from block ${blockReference}: ${v.sessionDate} ${v.slot.time}`,
+    text: [
+      `${v.childName} — ${YSP.formatDate(v.sessionDate)}, ${v.slot.time}`,
+      `Venue: ${venue()}`,
+      `Block: ${blockReference} (already paid). Sessions left to book: ${left}`,
+      '',
+      childBlock(v),
+      '',
+      'Reply to this email to contact the parent.'
+    ].join('\n')
+  };
+}
+
+function blockSessionToParent(v, blockReference, left, manageUrl) {
+  return {
+    subject: `1:1 session booked: ${YSP.formatDate(v.sessionDate)} — Youth Sports Pathway`,
+    text: [
+      `Hi ${v.parentName},`,
+      '',
+      `${v.childName}'s 1:1 session is booked:`,
+      '',
+      `${YSP.formatDate(v.sessionDate)}, ${v.slot.time}`,
+      `Venue: ${venue()}`,
+      '',
+      left > 0 ? `You have ${left} ${left === 1 ? 'session' : 'sessions'} left to book. Book the next one whenever you like:\n${manageUrl}`
+        : `That was the last session in your block (${blockReference}). You can see all your sessions here:\n${manageUrl}`,
+      '',
+      'Need to change this session? Just reply to this email.',
+      '',
+      'Youth Sports Pathway'
     ].join('\n')
   };
 }
 
 function oneToOneToParent(v, reference, paid) {
+  const flexible = v.product.sessions > 1 && !v.sessionDate;
   return {
     subject: `Your 1:1 ${paid ? 'booking' : 'booking request'} (${reference}) — Youth Sports Pathway`,
     text: [
       `Hi ${v.parentName},`,
       '',
-      paid ? `Thanks — ${v.childName}'s 1:1 is booked and we've received your payment of ${YSP.formatPrice(v.product.amountPence)}.`
-        : `Thanks — we've received your 1:1 booking request for ${v.childName}. No payment has been taken. We'll contact you to confirm the session and arrange payment.`,
+      !flexible ? (paid ? `Thanks — ${v.childName}'s 1:1 is booked and we've received your payment of ${YSP.formatPrice(v.product.amountPence)}.`
+        : `Thanks — we've received your 1:1 booking request for ${v.childName}. No payment has been taken. We'll contact you to confirm the session and arrange payment.`)
+        : paid ? `Thanks — we've received your payment of ${YSP.formatPrice(v.product.amountPence)} for ${v.childName}'s 1:1 sessions.`
+          : `Thanks — we've received your request for a block of 1:1 sessions for ${v.childName}. No payment has been taken. We'll contact you to arrange payment, then email you a link to book each session.`,
       '',
-      ...oneToOneLines(v).map((l) => l.replace('between YSP and the parent', 'with you directly')),
+      ...oneToOneLines(v).map((l) => l.replace('between YSP and the parent', 'with you directly').replace('booked by the parent when it suits them', 'booked by you whenever it suits you')),
       `Reference: ${reference}`,
       '',
+      ...(flexible && paid && v.manageUrl ? ['Book each session here, whenever you like:', v.manageUrl, 'Keep this link private — anyone who has it can use your sessions.', ''] : []),
       'If anything changes, just reply to this email.',
+      '',
+      'Youth Sports Pathway'
+    ].join('\n')
+  };
+}
+
+/** The private booking link for a paid block, sent again because the parent lost it. */
+function blockLinkToParent(v, reference, left, manageUrl) {
+  return {
+    subject: `Your link to book ${v.childName}'s 1:1 sessions — Youth Sports Pathway`,
+    text: [
+      `Hi ${v.parentName},`,
+      '',
+      `Here is your link to book ${v.childName}'s 1:1 sessions (${v.product.name}, reference ${reference}).`,
+      left > 0 ? `You have ${left} ${left === 1 ? 'session' : 'sessions'} left to book.` : 'All the sessions in this block have been booked. The link shows when they are.',
+      '',
+      manageUrl,
+      '',
+      'Keep this link private — anyone who has it can use your sessions.',
+      'If you didn\'t ask for this email, you can ignore it.',
       '',
       'Youth Sports Pathway'
     ].join('\n')
@@ -242,4 +312,4 @@ function enquiryToYsp(v, reference) {
   };
 }
 
-module.exports = { tasterToYsp, tasterToParent, registrationToYsp, registrationToParent, enquiryToYsp, upfrontPaymentRequest, membershipConfirmed, oneToOneToYsp, oneToOneToParent };
+module.exports = { tasterToYsp, tasterToParent, registrationToYsp, registrationToParent, enquiryToYsp, upfrontPaymentRequest, membershipConfirmed, oneToOneToYsp, oneToOneToParent, blockSessionToYsp, blockSessionToParent, blockLinkToParent };
