@@ -181,6 +181,36 @@ function calculateUpfront({ membershipId, days = [], startDate, firstCollectionD
   };
 }
 
+/** Sessions a full month is priced on: 4 for one session a week, 8 for two. */
+const WEEKS_IN_PRICED_MONTH = 4;
+
+/**
+ * What one member's Direct Debit for a calendar month (`month`: 'YYYY-MM') should be.
+ *
+ * Owner's rule (December 2026): the monthly price buys 4 sessions on a one-a-week membership, 8 on two-a-week.
+ * A month with at least that many sessions running costs the full price, however many more there are.
+ * A month with fewer costs price × sessions running ÷ that minimum. Closures are what reduce the count.
+ * Returns { month, amountPence, fullPricePence, sessions, minimumSessions, reduced, sessionDates }.
+ */
+function monthlyCharge({ membershipId, days = [], month, closures = [], monthlyPricePence }, rules = DEFAULT_RULES) {
+  const membership = YSP.getMembership(membershipId);
+  if (!membership) throw new Error(`Unknown membership: ${membershipId}`);
+  toDate(firstOfMonth(month));
+  const price = Number.isInteger(monthlyPricePence) ? monthlyPricePence : membership.amountPence;
+  const sessionDates = sessionsInMonth(membership.programmeId, membershipDays(membership, days), month, closures);
+  const minimumSessions = WEEKS_IN_PRICED_MONTH * membership.sessionsPerWeek;
+  const reduced = sessionDates.length < minimumSessions;
+  return {
+    month,
+    amountPence: reduced ? roundPence(price * sessionDates.length, minimumSessions, rules.rounding) : price,
+    fullPricePence: price,
+    sessions: sessionDates.length,
+    minimumSessions,
+    reduced,
+    sessionDates
+  };
+}
+
 /** Bookable start dates: the membership's session dates within the start window, excluding closures. */
 function startDateOptions({ membershipId, days = [], today, closures = [] }, rules = DEFAULT_RULES) {
   const membership = YSP.getMembership(membershipId);
@@ -218,6 +248,7 @@ module.exports = {
   firstCollectionDate,
   estimateEarliestChargeDate,
   calculateUpfront,
+  monthlyCharge,
   startDateOptions,
   quote
 };
