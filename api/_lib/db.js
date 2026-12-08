@@ -69,6 +69,25 @@ CREATE TABLE IF NOT EXISTS membership_charges (
   updated_at ${ts},
   UNIQUE (registration_id, month)
 );
+CREATE TABLE IF NOT EXISTS makeup_offers (
+  id ${idType},
+  registration_id INTEGER NOT NULL REFERENCES registrations(id),
+  month TEXT NOT NULL,
+  reply_by TEXT NOT NULL,
+  responded_at TEXT,
+  created_at ${ts},
+  UNIQUE (registration_id, month)
+);
+CREATE TABLE IF NOT EXISTS makeups (
+  id ${idType},
+  registration_id INTEGER NOT NULL REFERENCES registrations(id),
+  closed_date TEXT NOT NULL,
+  choice TEXT NOT NULL,
+  makeup_date TEXT, makeup_programme_id TEXT, makeup_day TEXT,
+  created_at ${ts},
+  updated_at ${ts},
+  UNIQUE (registration_id, closed_date)
+);
 CREATE TABLE IF NOT EXISTS bookings (
   id ${idType},
   reference TEXT UNIQUE NOT NULL,

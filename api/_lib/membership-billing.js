@@ -194,19 +194,23 @@ function calculateUpfront({ membershipId, days = [], startDate, firstCollectionD
  * A month with fewer costs price × sessions running ÷ that minimum. Closures are what reduce the count.
  * Returns { month, amountPence, fullPricePence, sessions, minimumSessions, reduced, sessionDates }.
  */
-function monthlyCharge({ membershipId, days = [], month, closures = [], monthlyPricePence }, rules = DEFAULT_RULES) {
+function monthlyCharge({ membershipId, days = [], month, closures = [], monthlyPricePence, extraSessions = 0 }, rules = DEFAULT_RULES) {
   const membership = YSP.getMembership(membershipId);
   if (!membership) throw new Error(`Unknown membership: ${membershipId}`);
   toDate(firstOfMonth(month));
   const price = Number.isInteger(monthlyPricePence) ? monthlyPricePence : membership.amountPence;
   const sessionDates = sessionsInMonth(membership.programmeId, membershipDays(membership, days), month, closures);
   const minimumSessions = WEEKS_IN_PRICED_MONTH * membership.sessionsPerWeek;
-  const reduced = sessionDates.length < minimumSessions;
+  // Make-up sessions (a session on another day, taken in place of a cancelled one) count like any other.
+  const extra = Number.isInteger(extraSessions) && extraSessions > 0 ? extraSessions : 0;
+  const sessions = sessionDates.length + extra;
+  const reduced = sessions < minimumSessions;
   return {
     month,
-    amountPence: reduced ? roundPence(price * sessionDates.length, minimumSessions, rules.rounding) : price,
+    amountPence: reduced ? roundPence(price * sessions, minimumSessions, rules.rounding) : price,
     fullPricePence: price,
-    sessions: sessionDates.length,
+    sessions,
+    makeUpSessions: extra,
     minimumSessions,
     reduced,
     sessionDates

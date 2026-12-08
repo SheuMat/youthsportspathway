@@ -39,8 +39,10 @@ function create({ db, gc, notify, log = console, now = () => new Date() }) {
     if (!months().includes(month)) throw fail(422, 'Only this month and next month can be collected.');
   }
 
-  function dueFor(r, month) {
-    return calc.monthlyCharge({ membershipId: r.membership_id, days: daysOf(r), month, closures: YSP.closures, monthlyPricePence: r.amount_pence }, rules());
+  /** The month's amount, counting any make-up sessions the member chose in place of cancelled ones (makeups.js). */
+  async function dueFor(r, month) {
+    const row = await db.get(`SELECT COUNT(*) AS n FROM makeups WHERE registration_id = ? AND choice = 'makeup' AND substr(makeup_date, 1, 7) = ?`, r.id, month);
+    return calc.monthlyCharge({ membershipId: r.membership_id, days: daysOf(r), month, closures: YSP.closures, monthlyPricePence: r.amount_pence, extraSessions: Number(row.n) }, rules());
   }
 
   /**
@@ -52,7 +54,7 @@ function create({ db, gc, notify, log = console, now = () => new Date() }) {
     const out = [];
     for (const c of earlier) {
       if (PAYMENT_FAILED.includes(c.payment_status)) continue; // never paid, so nothing to give back
-      const pence = c.due_pence - dueFor(r, c.month).amountPence - c.recredited_pence;
+      const pence = c.due_pence - (await dueFor(r, c.month)).amountPence - c.recredited_pence;
       if (pence > 0) out.push({ id: c.id, month: c.month, pence });
     }
     return out;
@@ -74,10 +76,10 @@ function create({ db, gc, notify, log = console, now = () => new Date() }) {
     }
     if (!m) return { ...base, state: 'blocked', problem: 'This membership option no longer exists.' };
     if (!r.gc_mandate_id || !MANDATE_USABLE.includes(r.mandate_status)) return { ...base, state: 'blocked', problem: `Direct Debit is ${r.mandate_status}: it cannot be collected.` };
-    const due = dueFor(r, month);
+    const due = await dueFor(r, month);
     const credits = await creditsFor(r, month);
     const creditPence = Math.min(due.amountPence, credits.reduce((n, c) => n + c.pence, 0));
-    return { ...base, state: 'due', sessions: due.sessions, minimumSessions: due.minimumSessions, sessionDates: due.sessionDates, fullPricePence: due.fullPricePence,
+    return { ...base, state: 'due', sessions: due.sessions, makeUpSessions: due.makeUpSessions, minimumSessions: due.minimumSessions, sessionDates: due.sessionDates, fullPricePence: due.fullPricePence,
       duePence: due.amountPence, creditPence, amountPence: due.amountPence - creditPence, credits };
   }
 
