@@ -258,11 +258,11 @@ describe('monthly Direct Debit: admin page endpoints', () => {
     assert.equal((await fetch(base + '/api/admin/monthly')).status, 401);
     const auth = { Authorization: 'Bearer ' + ADMIN };
     const list = await (await fetch(base + '/api/admin/monthly?month=2026-12', { headers: auth })).json();
-    assert.deepEqual([list.month, list.toCollect, list.toCollectPence, list.canCollect], ['2026-12', 1, 3000, true]);
+    assert.deepEqual([list.month, list.toCollect, list.toCollectPence, list.canCollect], ['2026-12', 1, 1500, true]);
     const post = (body, headers = {}) => fetch(base + '/api/admin/monthly/collect', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
-    assert.equal((await post({ month: '2026-12', expectedTotalPence: 3000 })).status, 401);
+    assert.equal((await post({ month: '2026-12', expectedTotalPence: 1500 })).status, 401);
     assert.equal((await post({ month: '2026-12', expectedTotalPence: 1 }, auth)).status, 409);
-    const done = await post({ month: '2026-12', expectedTotalPence: 3000 }, auth);
+    const done = await post({ month: '2026-12', expectedTotalPence: 1500 }, auth); // the site's own closure dates: 2 December Mondays run
     assert.equal(done.status, 200);
     assert.deepEqual([(await done.json()).sent, gc.calls.length], [1, 1]);
   });

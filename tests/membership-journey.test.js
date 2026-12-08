@@ -275,10 +275,10 @@ describe('membership journey (today = Tue 10 Nov 2026)', () => {
     assert.deepEqual(r.body, { changed: true });
     cur = await s.db.get('SELECT * FROM registrations WHERE id = ?', row.id);
     assert.equal(cur.first_collection_date, '2027-01-01');
-    assert.equal(cur.upfront_pence, 1800 + 3000, 'December now paid upfront too');
+    assert.equal(cur.upfront_pence, 1800 + 1500, 'December now paid upfront too: 2 Mondays run after the Christmas closure');
     const again = await post(s, '/api/registrations/checkout', { ref: cur.public_token });
     assert.ok(again.body.url);
-    assert.equal(s.stMock.calls.filter((c) => c.path === '/v1/checkout/sessions').at(-1).params['line_items[0][price_data][unit_amount]'], '4800');
+    assert.equal(s.stMock.calls.filter((c) => c.path === '/v1/checkout/sessions').at(-1).params['line_items[0][price_data][unit_amount]'], '3300');
   });
 
   test('a parent who left GoCardless early can resume the same Direct Debit request', async () => {
