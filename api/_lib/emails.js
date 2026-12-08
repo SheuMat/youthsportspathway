@@ -313,4 +313,69 @@ function enquiryToYsp(v, reference) {
   };
 }
 
-module.exports = { tasterToYsp, tasterToParent, registrationToYsp, registrationToParent, enquiryToYsp, upfrontPaymentRequest, membershipConfirmed, oneToOneToYsp, oneToOneToParent, blockSessionToYsp, blockSessionToParent, blockLinkToParent };
+const sessionLine = (o) => `${longDate(o.date)}, ${o.time} (${o.programme})`;
+
+/**
+ * Sent from the admin page to a member who loses a session in a month. `st` is makeups.status():
+ * { childName, monthLabel, lost, options, amounts, fullPricePence, replyBy }.
+ */
+function closureOffer(r, st, link) {
+  const lost = st.lost.map((l) => `  - ${longDate(l.date)}`);
+  const n = st.lost.length;
+  const reduced = st.amounts[0];
+  const lines = [
+    `Hi ${r.parent_name},`,
+    '',
+    `${n === 1 ? 'One' : n} of ${st.childName}'s sessions in ${st.monthLabel} ${n === 1 ? 'is' : 'are'} not running:`,
+    ...lost,
+    ''
+  ];
+  if (st.options.length) {
+    lines.push(
+      `You have two choices for ${n === 1 ? 'it' : 'each one'}:`,
+      '',
+      `1. Come to another session in ${st.monthLabel} instead. You can pick from any of our Grassroots or Development sessions that month.`,
+      `2. Do nothing. ${st.childName} misses ${n === 1 ? 'that session' : 'those sessions'} and your ${st.monthLabel} Direct Debit is reduced to ${pounds(reduced)} (normally ${pounds(st.fullPricePence)}).`,
+      '',
+      `Choose here by ${longDate(st.replyBy)}:`,
+      link,
+      '',
+      'Each session you swap is charged as normal, so your payment only drops for sessions you don\'t replace. The page shows the exact amount before you confirm. If we don\'t hear from you, we\'ll apply the reduced payment.'
+    );
+  } else {
+    lines.push(
+      reduced < st.fullPricePence
+        ? `There is no other session available to swap to that month, so your ${st.monthLabel} Direct Debit is reduced to ${pounds(reduced)} (normally ${pounds(st.fullPricePence)}). You don't need to do anything.`
+        : `Your ${st.monthLabel} Direct Debit stays at ${pounds(reduced)}, because ${st.childName} still has a full month of sessions. You don't need to do anything.`
+    );
+  }
+  lines.push('', `Reference: ${r.reference}`, `Questions? Email ${YSP.contact.email}.`, '', 'Youth Sports Pathway');
+  return { subject: `${st.childName}'s ${st.monthLabel} sessions: ${n === 1 ? 'one is' : 'some are'} not running`, text: lines.join('\n') };
+}
+
+/** Sent when a parent saves their make-up choices. `taken` is the list of sessions they chose (may be empty). */
+function makeupConfirmed(r, st, taken, amountPence, link) {
+  return {
+    subject: `${st.childName}'s ${st.monthLabel} sessions are confirmed`,
+    text: [
+      `Hi ${r.parent_name},`,
+      '',
+      taken.length
+        ? `Thanks. In place of the cancelled session${taken.length === 1 ? '' : 's'}, ${st.childName} is booked in for:`
+        : `Thanks. ${st.childName} won't take a replacement session in ${st.monthLabel}.`,
+      ...taken.map((o) => `  - ${sessionLine(o)}`),
+      '',
+      `Your ${st.monthLabel} Direct Debit will be ${pounds(amountPence)}${amountPence < st.fullPricePence ? ` (normally ${pounds(st.fullPricePence)})` : ''}.`,
+      '',
+      `Venue: ${venue()}`,
+      `You can change this until ${longDate(st.replyBy)}: ${link}`,
+      '',
+      `Reference: ${r.reference}`,
+      `Questions? Email ${YSP.contact.email}.`,
+      '',
+      'Youth Sports Pathway'
+    ].join('\n')
+  };
+}
+
+module.exports = { longDate, closureOffer, makeupConfirmed, tasterToYsp, tasterToParent, registrationToYsp, registrationToParent, enquiryToYsp, upfrontPaymentRequest, membershipConfirmed, oneToOneToYsp, oneToOneToParent, blockSessionToYsp, blockSessionToParent, blockLinkToParent };

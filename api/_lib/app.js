@@ -7,6 +7,7 @@ const gocardless = require('./gocardless');
 const stripeMod = require('./stripe');
 const billingMod = require('./billing');
 const monthlyMod = require('./monthly-collection');
+const makeupsMod = require('./makeups');
 const bookingsMod = require('./bookings');
 const notifyMod = require('./notify');
 const dbMod = require('./db');
@@ -37,6 +38,7 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
   if (gc === undefined) gc = config.gocardless.enabled && db ? gocardless.client(config.gocardless) : null;
   if (stripe === undefined) stripe = config.stripe && config.stripe.enabled && db ? stripeMod.client(config.stripe) : null;
   const monthly = db ? monthlyMod.create({ db, gc, notify, log, now }) : null;
+  const makeups = db ? makeupsMod.create({ db, config, monthly, notify, now }) : null;
   const billing = db ? billingMod.create({ db, config, gc, stripe, monthly, notify, log, now }) : null;
   const bookings = db ? bookingsMod.create({ db, config, stripe, notify, log, now }) : null;
   const emailOnly = !db;
@@ -246,6 +248,21 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
     send(res, 201, { ok: true, ...out });
   }
 
+  /** A member's private link from the "sessions not running" email: see the cancelled sessions and swap or decline. */
+  async function sessionChangeRoutes(req, res, url) {
+    if (!makeups) return send(res, 404, { error: 'Not found' });
+    if (req.method === 'GET') {
+      const st = await makeups.status(String(url.searchParams.get('ref') || '').slice(0, 64), String(url.searchParams.get('month') || '').slice(0, 7));
+      return st ? send(res, 200, st) : send(res, 404, { error: 'Not found' });
+    }
+    if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' }, { Allow: 'GET, POST' });
+    if (!sameOrigin(req)) return send(res, 403, { error: 'Forbidden' });
+    if (rateLimited(req, 'session-changes', 30)) return send(res, 429, { error: 'Too many attempts. Please wait a few minutes.' });
+    const b = await readJson(req);
+    const choices = (Array.isArray(b.choices) ? b.choices : []).slice(0, 20).map((c) => ({ closedDate: validate.str((c && c.closedDate) || '', 10), option: validate.str((c && c.option) || '', 40) }));
+    return send(res, 200, { ok: true, ...(await makeups.choose(String(b.ref || '').slice(0, 64), String(b.month || '').slice(0, 7), choices)) });
+  }
+
   // Membership journey helpers used by the Book Now page and the confirmation page.
   async function membershipRoutes(req, res, url) {
     const p = url.pathname;
@@ -349,7 +366,20 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
       });
     }
     if (req.method === 'GET' && p === '/api/admin/monthly') {
-      return send(res, 200, await monthly.preview(validate.str(url.searchParams.get('month') || '', 7)));
+      const list = await monthly.preview(validate.str(url.searchParams.get('month') || '', 7));
+      // Who loses a session that month, and whether they have been emailed about it and answered.
+      const emailed = await makeups.summary(list.month);
+      for (const l of list.lines) {
+        const r = await db.get('SELECT * FROM registrations WHERE id = ?', l.registrationId);
+        l.lostSessions = r ? makeups.lostDates(r, list.month).length : 0;
+        l.closureEmail = emailed[l.registrationId] || null;
+      }
+      list.toEmail = list.lines.filter((l) => l.state === 'due' && !l.retry && l.lostSessions && !l.closureEmail).length;
+      return send(res, 200, list);
+    }
+    if (req.method === 'POST' && p === '/api/admin/monthly/closure-emails') {
+      const b = await readJson(req);
+      return send(res, 200, { ok: true, ...(await makeups.sendOffers(validate.str(b.month || '', 7), validate.str(b.replyBy || '', 10), user.email)) });
     }
     if (req.method === 'POST' && p === '/api/admin/monthly/collect') {
       const b = await readJson(req);
@@ -430,6 +460,7 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
           return send(res, 405, { error: 'Method not allowed' });
         }
         if (['/api/one-to-one/availability', '/api/one-to-one/status', '/api/one-to-one/block'].includes(url.pathname)) return await oneToOneRoutes(req, res, url);
+        if (url.pathname === '/api/session-changes') return await sessionChangeRoutes(req, res, url);
         const routes = { '/api/enquiries': postEnquiry, '/api/tasters': postTaster, '/api/registrations': postRegistration, '/api/one-to-one': postOneToOne, '/api/one-to-one/block/book': postBlockSession, '/api/one-to-one/block/resend': postBlockResend };
         const fn = routes[url.pathname];
         if (!fn) return send(res, 404, { error: 'Not found' });

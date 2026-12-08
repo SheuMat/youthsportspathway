@@ -246,7 +246,8 @@
       var known = l.sessions != null;
       return el('tr', {}, [
         el('td', {}, [l.childName]), el('td', {}, [l.parentName]), el('td', {}, [l.membership]), el('td', {}, [l.days.join(', ')]),
-        el('td', {}, [known ? l.sessions + ' (full price from ' + l.minimumSessions + ')' : '']),
+        el('td', {}, [known ? l.sessions + ' (full price from ' + l.minimumSessions + ')' + (l.makeUpSessions ? ', including ' + l.makeUpSessions + ' swapped' : '') : '']),
+        el('td', {}, [!l.lostSessions ? '' : l.lostSessions + ' cancelled — ' + (!l.closureEmail ? 'not emailed' : l.closureEmail.responded ? 'parent has answered' : 'emailed, reply by ' + l.closureEmail.replyBy)]),
         el('td', {}, [known ? money(l.fullPricePence) : '']),
         el('td', {}, [known && l.creditPence ? '−' + money(l.creditPence) : '']),
         el('td', {}, [known ? el('strong', {}, [money(l.amountPence)]) : '']),
@@ -255,8 +256,27 @@
     });
     if (!rows.length) { body.appendChild(el('p', {}, ['No members have a Direct Debit due for ' + d.monthLabel + ' yet.'])); return; }
     body.appendChild(el('div', { class: 'wrap' }, [el('table', {}, [
-      el('thead', {}, [el('tr', {}, ['Child', 'Parent', 'Membership', 'Days', 'Sessions running', 'Full price', 'Credit from earlier month', 'To pay', 'Status'].map(function (h) { return el('th', {}, [h]); }))]),
+      el('thead', {}, [el('tr', {}, ['Child', 'Parent', 'Membership', 'Days', 'Sessions', 'Cancelled sessions', 'Full price', 'Credit from earlier month', 'To pay', 'Status'].map(function (h) { return el('th', {}, [h]); }))]),
       el('tbody', {}, rows)])]));
+
+    // Step 1 (optional): tell members who lose a session, and let them swap it before the amount is fixed.
+    if (d.toEmail) {
+      var by = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+      var replyBy = el('input', { type: 'date', value: by, 'aria-label': 'Parents must reply by' });
+      var emailNote = el('div');
+      var emailBtn = el('button', { type: 'button', onclick: function () {
+        if (!replyBy.value) { alert('Choose the date parents must reply by.'); return; }
+        if (!window.confirm('Email ' + d.toEmail + ' member' + (d.toEmail === 1 ? '' : 's') + ' who lose a session in ' + d.monthLabel + '?\n\nEach parent is told which sessions are not running and can swap to another session or take the reduced payment, until ' + replyBy.value + '. Collect after that date.')) return;
+        emailBtn.disabled = true; emailNote.textContent = 'Sending…';
+        api('POST', '/api/admin/monthly/closure-emails', { month: d.month, replyBy: replyBy.value }).then(function (r) {
+          loadMonthly(body, d.month);
+          alert(r.sent + ' email' + (r.sent === 1 ? '' : 's') + ' sent: ' + r.offered + ' offered a swap, ' + r.noticeOnly + ' told only (no other session available).');
+        }).catch(function (e) { emailBtn.disabled = false; emailNote.innerHTML = ''; emailNote.appendChild(msg('err', e.message)); });
+      } }, ['Email ' + d.toEmail + ' affected member' + (d.toEmail === 1 ? '' : 's')]);
+      body.appendChild(el('div', { class: 'banner' }, [
+        d.toEmail + ' member' + (d.toEmail === 1 ? ' loses' : 's lose') + ' a session in ' + d.monthLabel + ' and ' + (d.toEmail === 1 ? 'has' : 'have') + ' not been told. Email them first so they can swap to another session; collect after the reply-by date. Reply by: ',
+        replyBy, ' ', emailBtn, emailNote]));
+    }
 
     var summary = d.toCollect + ' payment' + (d.toCollect === 1 ? '' : 's') + ' to collect, ' + money(d.toCollectPence) + ' in total' + (d.alreadySent ? ' · ' + d.alreadySent + ' already done' : '') + (d.blocked ? ' · ' + d.blocked + ' cannot be collected' : '');
     body.appendChild(el('p', {}, [el('strong', {}, [summary])]));

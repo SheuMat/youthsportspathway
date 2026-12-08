@@ -599,4 +599,84 @@
     if (!ref) statusBox.innerHTML = '<p>We couldn\'t find a registration reference. Please check your email or contact ' + esc(EMAIL) + '.</p>';
     else load();
   }
+
+  // ── A member's cancelled sessions for a month: swap each for another session, or take the reduced payment ──
+  var changes = document.getElementById('session-changes');
+  if (changes) {
+    var cRef = params.get('ref'), cMonth = params.get('month');
+    var cGone = function () {
+      changes.innerHTML = '<h3>Link Not Found</h3><p>We couldn\'t find this page. Please use the link in your most recent email from us, or contact ' + esc(EMAIL) + '.</p>';
+    };
+    var renderChanges = function (st, saved) {
+      var optLabel = function (o) { return niceDate(o.date, { year: 'numeric' }) + ', ' + o.time + ' — ' + o.programme; };
+      var lostList = '<ul style="margin:12px 0 0 20px;list-style:disc;">' + st.lost.map(function (l) { return '<li>' + esc(niceDate(l.date, { year: 'numeric' })) + '</li>'; }).join('') + '</ul>';
+      var one = st.lost.length === 1;
+      var html = '<h3>' + esc(st.childName) + ': ' + esc(st.monthLabel) + '</h3>' +
+        '<p>' + (one ? 'This session is' : 'These sessions are') + ' not running:</p>' + lostList;
+
+      if (!st.options.length && !st.locked) {
+        changes.innerHTML = html + '<p style="margin-top:20px;">There is no other session available to swap to in ' + esc(st.monthLabel) + '. Your Direct Debit for ' + esc(st.monthLabel) + ' will be <strong>' + esc(money(st.amounts[0])) + '</strong>' +
+          (st.amounts[0] < st.fullPricePence ? ' instead of ' + esc(money(st.fullPricePence)) : '') + '. You don\'t need to do anything.</p>';
+        return;
+      }
+      if (st.locked) {
+        var kept = st.lost.filter(function (l) { return l.choice && l.choice !== 'decline'; }).map(function (l) {
+          var o = st.options.filter(function (x) { return x.key === l.choice; })[0];
+          return o ? '<li>' + esc(optLabel(o)) + '</li>' : '';
+        }).join('');
+        changes.innerHTML = html + '<p style="margin-top:20px;">' + esc(st.lockedReason) + '</p>' +
+          (kept ? '<p style="margin-top:12px;"><strong>Booked instead:</strong></p><ul class="book-path-points" style="margin:8px 0 0;">' + kept + '</ul>' : '<p style="margin-top:12px;">No replacement session was chosen.</p>') +
+          '<p style="margin-top:16px;">Need help? Contact ' + esc(EMAIL) + '.</p>';
+        return;
+      }
+
+      var selects = st.lost.map(function (l, i) {
+        return '<div class="form-group"><label for="swap-' + i + '">Instead of ' + esc(niceDate(l.date, { year: 'numeric' })) + '</label>' +
+          '<select id="swap-' + i + '" data-closed="' + esc(l.date) + '">' +
+          '<option value="decline">No replacement — reduce my payment</option>' +
+          st.options.map(function (o) { return '<option value="' + esc(o.key) + '"' + (l.choice === o.key ? ' selected' : '') + '>' + esc(optLabel(o)) + '</option>'; }).join('') +
+          '</select></div>';
+      }).join('');
+      changes.innerHTML = html +
+        '<p style="margin-top:20px;">For ' + (one ? 'it' : 'each one') + ', choose another session in ' + esc(st.monthLabel) + ' to come to instead, or take a reduced payment. Any Grassroots or Development session with space is available.</p>' +
+        (saved ? '<p class="form-status" role="status" style="margin-top:12px;">Saved. We\'ve emailed you a confirmation.</p>' : '') +
+        '<form id="changes-form" novalidate style="margin-top:20px;">' + selects +
+        '<p id="changes-amount" style="margin:8px 0 16px;"></p>' +
+        '<p class="form-status" role="status" aria-live="polite"></p>' +
+        '<button type="submit" class="btn btn-primary form-submit">' + (st.responded ? 'Update My Choices' : 'Confirm My Choices') + '</button></form>' +
+        '<p style="font-size:0.85rem;margin-top:20px;opacity:0.8;">You can change this until ' + esc(niceDate(st.replyBy, { year: 'numeric' })) + '. If we don\'t hear from you, the reduced payment applies. Questions? ' + esc(EMAIL) + '</p>';
+
+      var cf = document.getElementById('changes-form');
+      var picks = function () { return Array.prototype.map.call(cf.querySelectorAll('select'), function (s) { return { closedDate: s.getAttribute('data-closed'), option: s.value }; }); };
+      var showAmount = function () {
+        var n = picks().filter(function (p) { return p.option !== 'decline'; }).length;
+        var amount = st.amounts[n];
+        document.getElementById('changes-amount').innerHTML = 'Your ' + esc(st.monthLabel) + ' Direct Debit will be <strong>' + esc(money(amount)) + '</strong>' +
+          (amount < st.fullPricePence ? ' instead of ' + esc(money(st.fullPricePence)) + '.' : ', your normal amount.');
+      };
+      cf.addEventListener('change', showAmount);
+      showAmount();
+      cf.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var chosen = picks().filter(function (p) { return p.option !== 'decline'; }).map(function (p) { return p.option; });
+        if (chosen.some(function (k, i) { return chosen.indexOf(k) !== i; })) { setStatus(cf, 'Please choose a different session for each cancelled one.', true); return; }
+        busy(cf, true, 'Saving…'); setStatus(cf, '');
+        post('/api/session-changes', { ref: cRef, month: cMonth, choices: picks() }).then(function (r) { renderChanges(r, true); changes.scrollIntoView({ behavior: 'smooth', block: 'start' }); })
+          .catch(function (err) {
+            if (err.code === 'option_gone') { loadChanges(err.message); return; }
+            busy(cf, false); setStatus(cf, failMsg(err), true);
+          });
+      });
+    };
+    var loadChanges = function (note) {
+      fetch('/api/session-changes?ref=' + encodeURIComponent(cRef) + '&month=' + encodeURIComponent(cMonth), { cache: 'no-store' })
+        .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+        .then(function (st) {
+          renderChanges(st, false);
+          var cf = document.getElementById('changes-form');
+          if (note && cf) setStatus(cf, note, true);
+        }).catch(cGone);
+    };
+    if (!cRef || !cMonth) cGone(); else loadChanges();
+  }
 })();
