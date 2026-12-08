@@ -116,6 +116,13 @@ describe('1:1 prices, slots and dates', () => {
       assert.ok(dates.includes('2026-11-30'));
     } finally { YSP.closures.splice(-2, 2); }
   });
+  test('Christmas Day 2026 is closed for 1:1s; the Fridays either side are not', () => {
+    for (const slot of ['fri-1700', 'fri-1800']) {
+      const dates = YSP.oneToOneDates(slot, '2026-12-08', []);
+      assert.ok(!dates.includes('2026-12-25'));
+      assert.ok(dates.includes('2026-12-18') && dates.includes('2027-01-01'));
+    }
+  });
   test('UK date is used even when UTC is still on the previous day', () => {
     assert.equal(YSP.ukToday(new Date('2026-06-30T23:30:00Z')), '2026-07-01');
     assert.equal(YSP.ukToday(new Date('2026-12-31T23:30:00Z')), '2026-12-31');

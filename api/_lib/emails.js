@@ -211,7 +211,7 @@ function oneToOneToYsp(v, reference, paid) {
       '',
       paid ? 'Paid by card through Stripe. Reply to this email to contact the parent.'
         : v.sessionDate ? 'Online card payment is not switched on, so NO payment has been taken. Please reply to the parent to confirm the session and arrange payment.'
-          : 'Online card payment is not switched on, so NO payment has been taken. Please reply to the parent to arrange payment, then press "Mark as paid" on the admin page: that emails them the link to book their sessions.'
+          : 'Online card payment is not switched on, so NO payment has been taken. Please reply to the parent to arrange payment. Then either press "Mark as paid" on the admin page, which emails them a link to book their own sessions, or agree the dates with them by email.'
     ].join('\n')
   };
 }
@@ -263,7 +263,7 @@ function oneToOneToParent(v, reference, paid) {
       !flexible ? (paid ? `Thanks — ${v.childName}'s 1:1 is booked and we've received your payment of ${YSP.formatPrice(v.product.amountPence)}.`
         : `Thanks — we've received your 1:1 booking request for ${v.childName}. No payment has been taken. We'll contact you to confirm the session and arrange payment.`)
         : paid ? `Thanks — we've received your payment of ${YSP.formatPrice(v.product.amountPence)} for ${v.childName}'s 1:1 sessions.`
-          : `Thanks — we've received your request for a block of 1:1 sessions for ${v.childName}. No payment has been taken. We'll contact you to arrange payment, then email you a link to book each session.`,
+          : `Thanks — we've received your request for a block of 1:1 sessions for ${v.childName}. No payment has been taken. We'll contact you to arrange payment and get your sessions booked.`,
       '',
       ...oneToOneLines(v).map((l) => l.replace('between YSP and the parent', 'with you directly').replace('booked by the parent when it suits them', 'booked by you whenever it suits you')),
       `Reference: ${reference}`,

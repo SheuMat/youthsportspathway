@@ -76,7 +76,7 @@
   };
 
   // 1:1 coaching, paid by card (Stripe). One child per slot.
-  // For a block, the parent books the first session when paying; YSP arranges the rest with them.
+  // A block is paid for first; the parent then books each session when it suits them.
   var oneToOne = {
     name: '1:1 Coaching',
     ages: '5–15',
@@ -84,6 +84,8 @@
     maxAge: 15,
     // How far ahead a session can be booked.
     bookAheadDays: 56,
+    // Days with no 1:1 coaching (YYYY-MM-DD). These do not affect group sessions or membership prices.
+    closedDates: ['2026-12-25'],
     slots: [
       { id: 'mon-1700', day: 'Monday', start: '17:00', end: '18:00', time: '5:00pm – 6:00pm' },
       { id: 'thu-1800', day: 'Thursday', start: '18:00', end: '19:00', time: '6:00pm – 7:00pm' },
@@ -214,6 +216,7 @@
   }
   /** 1:1s stop for closures that cover every programme (school holidays). A closure for one programme only does not affect them. */
   function oneToOneClosed(isoDate) {
+    if ((oneToOne.closedDates || []).indexOf(isoDate) !== -1) return true;
     var day = weekdayOf(isoDate);
     return closures.some(function (c) {
       if (c.programmeId) return false;

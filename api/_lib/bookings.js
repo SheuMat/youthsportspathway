@@ -91,7 +91,7 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
       const ack = emails.oneToOneToParent(v, reference, false);
       await notify.toParent(v.parentEmail, ack.subject, ack.text);
       return { status, reference, message: flexible
-        ? 'Thanks — we\'ve received your request for a block of 1:1 sessions. No payment has been taken. We\'ll contact you to arrange payment, then email you a link to book each session.'
+        ? 'Thanks — we\'ve received your request for a block of 1:1 sessions. No payment has been taken. We\'ll contact you to arrange payment and get your sessions booked.'
         : 'Thanks — we\'ve received your 1:1 booking request. No payment has been taken. We\'ll contact you to confirm the session and arrange payment.' };
     }
 
@@ -215,7 +215,7 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
       paid: left > 0 ? ['Book Your Sessions', `You have ${left} of ${r.sessions} sessions left to book. Choose a day, time and date below. There's no need to book them all now.`]
         : ['All Sessions Booked', `You've booked all ${r.sessions} sessions in this block.`],
       pending_payment: ['Payment Not Completed', 'We haven\'t received your card payment yet. If you\'ve just paid, refresh this page in a minute.'],
-      requested: ['Waiting for Payment', 'We\'ve received your request. No payment has been taken. Once payment is arranged with YSP you\'ll be able to book your sessions here.'],
+      requested: ['Waiting for Payment', 'We\'ve received your request. No payment has been taken. We\'ll contact you to arrange payment and get your sessions booked.'],
       expired: ['Payment Not Completed', 'This block wasn\'t paid for in time. No payment has been taken. Please book again.'],
       cancelled: ['Block Cancelled', 'This block has been cancelled. Please contact us if you have any questions.']
     }[r.status] || ['1:1 Sessions', 'Please contact us about this booking.'];
