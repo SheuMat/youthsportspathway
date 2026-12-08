@@ -226,6 +226,14 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
     const st = !bookings ? null : url.pathname === '/api/one-to-one/block' ? await bookings.blockStatus(ref) : await bookings.publicStatus(ref);
     return st ? send(res, 200, st) : send(res, 404, { error: 'Not found' });
   }
+  /** A parent who lost their booking link asks for it again. The answer is the same whether or not the address is known. */
+  async function postBlockResend(req, res) {
+    const b = await readJson(req);
+    const email = validate.str(b.email, 200).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 422, { error: 'Please enter the email address you booked with.', fields: { email: 'Please enter a valid email address.' } });
+    if (bookings && !b.website) await bookings.resendLinksTo(email);
+    send(res, 200, { ok: true, message: 'Thanks. If that address has a paid block of 1:1 sessions, we\'ve just emailed the booking link to it. Please check your inbox and junk folder.' });
+  }
   /** A parent books one session out of a block they have already paid for. The private link (`ref`) is their proof. */
   async function postBlockSession(req, res) {
     const b = await readJson(req);
@@ -354,8 +362,8 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
       }
       return send(res, 200, { ok: true });
     }
-    if (req.method === 'POST' && (m = /^\/api\/admin\/bookings\/(\d+)\/(cancel|mark-paid)$/.exec(p))) {
-      const out = m[2] === 'cancel' ? await bookings.cancel(Number(m[1])) : await bookings.markPaidByAdmin(Number(m[1]));
+    if (req.method === 'POST' && (m = /^\/api\/admin\/bookings\/(\d+)\/(cancel|mark-paid|resend-link)$/.exec(p))) {
+      const out = await { cancel: bookings.cancel, 'mark-paid': bookings.markPaidByAdmin, 'resend-link': bookings.resendLink }[m[2]](Number(m[1]));
       return send(res, 200, { ok: true, ...out });
     }
     if (req.method === 'POST' && (m = /^\/api\/admin\/registrations\/(\d+)\/(subscribe|cancel|status)$/.exec(p))) {
@@ -413,7 +421,7 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
           return send(res, 405, { error: 'Method not allowed' });
         }
         if (['/api/one-to-one/availability', '/api/one-to-one/status', '/api/one-to-one/block'].includes(url.pathname)) return await oneToOneRoutes(req, res, url);
-        const routes = { '/api/enquiries': postEnquiry, '/api/tasters': postTaster, '/api/registrations': postRegistration, '/api/one-to-one': postOneToOne, '/api/one-to-one/block/book': postBlockSession };
+        const routes = { '/api/enquiries': postEnquiry, '/api/tasters': postTaster, '/api/registrations': postRegistration, '/api/one-to-one': postOneToOne, '/api/one-to-one/block/book': postBlockSession, '/api/one-to-one/block/resend': postBlockResend };
         const fn = routes[url.pathname];
         if (!fn) return send(res, 404, { error: 'Not found' });
         if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' }, { Allow: 'POST' });

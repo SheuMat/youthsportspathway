@@ -360,6 +360,46 @@ describe('using up a block', () => {
   });
 });
 
+describe('a parent who lost their booking link', () => {
+  test('it is sent again only to the address the block was bought with, by the parent or by YSP', async () => {
+    const s = await startServer();
+    const auth = { Authorization: 'Bearer ' + ADMIN };
+    try {
+      const r = await post(s, '/api/one-to-one', booking({ productId: 'block-5' }));
+      const row = await bookingRow(s, r.body.reference);
+      const link = 'https://example.test/my-sessions.html?ref=' + row.public_token;
+      const resent = () => mail(s, 'sam@example.com', /^Your link to book Alex Parent's 1:1 sessions/);
+      const ask = (email) => post(s, '/api/one-to-one/block/resend', { email });
+
+      // Not paid yet: nothing to send. The reply never says whether the address is known.
+      const unpaid = await ask('sam@example.com');
+      assert.equal(unpaid.status, 200);
+      assert.equal(resent().length, 0);
+      await stripeWebhook(s, 'evt_lost', 'checkout.session.completed', s.stMock.pay(row.stripe_session_id));
+      await post(s, '/api/one-to-one/block/book', { ref: row.public_token, slotId: 'mon-1700', sessionDate: '2026-11-16' });
+
+      const known = await ask('  SAM@Example.com ');
+      const stranger = await ask('someone.else@example.com');
+      assert.deepEqual(known.body, stranger.body, 'same answer for a known and an unknown address');
+      assert.doesNotMatch(JSON.stringify(known.body), new RegExp(row.public_token), 'the link is never shown on the page');
+      assert.equal(resent().length, 1);
+      assert.ok(resent()[0].text.includes(link));
+      assert.match(resent()[0].text, /You have 4 sessions left to book/);
+      assert.ok(!s.sent.some((m) => m.to === 'someone.else@example.com'));
+      assert.equal((await ask('not-an-email')).status, 422);
+      await post(s, '/api/one-to-one/block/resend', { email: 'sam@example.com', website: 'spam' });
+      assert.equal(resent().length, 1, 'bots get nothing sent');
+
+      // YSP can send it from the admin page too.
+      assert.equal((await post(s, `/api/admin/bookings/${row.id}/resend-link`, {})).status, 401);
+      assert.deepEqual((await post(s, `/api/admin/bookings/${row.id}/resend-link`, {}, auth)).body, { ok: true, sent: true });
+      assert.equal(resent().length, 2);
+      const session = await s.db.get('SELECT id FROM bookings WHERE block_id = ?', row.id);
+      assert.equal((await post(s, `/api/admin/bookings/${session.id}/resend-link`, {}, auth)).status, 409, 'a single session has no link');
+    } finally { await stop(s); }
+  });
+});
+
 describe('1:1 bookings when card payments are not ready', () => {
   test('a block becomes a request; once YSP marks it paid the parent gets their link and can book', async () => {
     const s = await startServer({ withStripe: false });

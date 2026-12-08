@@ -187,6 +187,10 @@
         a.push(el('button', { onclick: act('POST', '/api/admin/bookings/' + r.id + '/mark-paid', null,
           'Mark this as paid? Only do this once you have the money. The parent is emailed a confirmation' + (r.isBlock ? ' with their private link to book each session.' : '.')) }, ['Mark as paid']));
       }
+      if (r.isBlock && r.status === 'paid') {
+        a.push(el('button', { onclick: act('POST', '/api/admin/bookings/' + r.id + '/resend-link', null,
+          'Email this parent their private link to book sessions again? It goes to ' + r.parent_email + '.') }, ['Resend link']));
+      }
       var ask = r.block_id ? 'Cancel this session? The slot is freed and the session goes back into the parent\'s block so they can book another. The parent is NOT emailed — let them know.'
         : r.isBlock ? 'Cancel this whole block? The parent won\'t be able to book any more sessions from it. Sessions already booked stay booked unless you cancel them too.' + (r.status === 'paid' ? ' This does NOT refund the payment.' : '')
           : 'Cancel this booking and free the slot?' + (r.status === 'paid' ? ' This does NOT refund the card payment — refund it in your Stripe dashboard if needed.' : '');

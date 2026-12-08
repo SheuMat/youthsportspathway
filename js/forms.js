@@ -453,8 +453,25 @@
         mTaken = out[1].taken || [];
         if (/^\d{4}-\d{2}-\d{2}$/.test(out[1].today || '')) mToday = out[1].today;
         renderMine(out[0]);
-      }).catch(function () {
-        mine.innerHTML = '<div class="result-box"><p>We couldn\'t find these sessions. Please use the link from your confirmation email, or contact ' + esc(EMAIL) + '.</p></div>';
+      }).catch(function () { lostLink('We couldn\'t find these sessions.'); });
+    };
+    // No link, or one that doesn't work: send it again to the address the block was bought with.
+    var lostLink = function (lead) {
+      mine.innerHTML = '<h3>Find Your Sessions</h3><p>' + esc(lead) + ' Enter the email address you booked with and we\'ll send your booking link to it.</p>' +
+        '<form id="resend-form" novalidate style="margin-top:20px;"><div class="form-group"><label for="resend-email">Email *</label>' +
+        '<input type="email" id="resend-email" name="email" required maxlength="200" autocomplete="email" /></div>' +
+        '<input type="text" name="website" class="hp-field" tabindex="-1" autocomplete="off" aria-hidden="true" />' +
+        '<p class="form-status" role="status" aria-live="polite"></p>' +
+        '<button type="submit" class="btn btn-primary form-submit">Email Me My Link</button></form>' +
+        '<p style="font-size:0.85rem;margin-top:20px;opacity:0.8;">Still stuck? Contact ' + esc(EMAIL) + '.</p>';
+      var rf = document.getElementById('resend-form');
+      rf.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!checkValidity(rf)) return;
+        busy(rf, true); setStatus(rf, '');
+        post('/api/one-to-one/block/resend', formData(rf)).then(function (r) {
+          replaceWith(rf, 'Check Your Email', '<p>' + esc(r.message) + '</p>');
+        }).catch(function (err) { busy(rf, false); setStatus(rf, failMsg(err), true); });
       });
     };
     var renderMine = function (b) {
@@ -506,7 +523,7 @@
         });
       });
     };
-    if (!mref) mine.innerHTML = '<div class="result-box"><p>Please open this page using the link in your confirmation email. Lost it? Contact ' + esc(EMAIL) + '.</p></div>';
+    if (!mref) lostLink('To book from your block you need the private link from your confirmation email.');
     else loadMine();
   }
 

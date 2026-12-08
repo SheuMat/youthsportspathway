@@ -130,6 +130,7 @@ parent picks single session / block of 5 / block of 10, a weekly slot and a date
 - One child per slot: the database refuses a second booking for the same date and time.
 - **Blocks are paid for first, with no day chosen.** After paying, the parent is emailed a private link (`my-sessions.html?ref=…`) showing how many sessions are left. They book one session at a time, any free slot, whenever they like. Each booking emails YSP and the parent. Anyone holding the link can use the sessions, so it is only ever emailed to the parent.
 - In the database a block is one `bookings` row with no date; each session booked from it is its own row with `block_id` set and status `booked`. Sessions left = block size − those rows.
+- **Lost link:** opening `my-sessions.html` without a link (or with a wrong one) shows "Email Me My Link". The link is sent only to the address the block was bought with, and the page gives the same answer whether or not the address is known. Admin also has **Resend link** on a paid block.
 - Cancelling a block session in admin frees the slot and puts the session back in the block. The parent is not emailed.
 - A `requested` booking (taken while card payments were off) has a **Mark as paid** button in admin for money received another way. For a block this is what emails the parent their booking link.
 - Dates closed for the whole site (Admin → closures with no programme chosen) are not offered.

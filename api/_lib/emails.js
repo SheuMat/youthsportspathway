@@ -276,6 +276,26 @@ function oneToOneToParent(v, reference, paid) {
   };
 }
 
+/** The private booking link for a paid block, sent again because the parent lost it. */
+function blockLinkToParent(v, reference, left, manageUrl) {
+  return {
+    subject: `Your link to book ${v.childName}'s 1:1 sessions — Youth Sports Pathway`,
+    text: [
+      `Hi ${v.parentName},`,
+      '',
+      `Here is your link to book ${v.childName}'s 1:1 sessions (${v.product.name}, reference ${reference}).`,
+      left > 0 ? `You have ${left} ${left === 1 ? 'session' : 'sessions'} left to book.` : 'All the sessions in this block have been booked. The link shows when they are.',
+      '',
+      manageUrl,
+      '',
+      'Keep this link private — anyone who has it can use your sessions.',
+      'If you didn\'t ask for this email, you can ignore it.',
+      '',
+      'Youth Sports Pathway'
+    ].join('\n')
+  };
+}
+
 function enquiryToYsp(v, reference) {
   return {
     subject: `Website enquiry ${reference}: ${v.type}`,
@@ -292,4 +312,4 @@ function enquiryToYsp(v, reference) {
   };
 }
 
-module.exports = { tasterToYsp, tasterToParent, registrationToYsp, registrationToParent, enquiryToYsp, upfrontPaymentRequest, membershipConfirmed, oneToOneToYsp, oneToOneToParent, blockSessionToYsp, blockSessionToParent };
+module.exports = { tasterToYsp, tasterToParent, registrationToYsp, registrationToParent, enquiryToYsp, upfrontPaymentRequest, membershipConfirmed, oneToOneToYsp, oneToOneToParent, blockSessionToYsp, blockSessionToParent, blockLinkToParent };

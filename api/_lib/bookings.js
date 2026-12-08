@@ -281,7 +281,31 @@ function create({ db, config, stripe = null, notify, log = console, now = () => 
     return { block: isBlock(r) };
   }
 
-  return { book, taken, publicStatus, blockStatus, bookFromBlock, handleStripeWebhook, cancel, markPaidByAdmin, cardReady };
+  async function sendLink(r) {
+    const left = Math.max(0, r.sessions - await usedFromBlock(r.id));
+    const m = emails.blockLinkToParent(fromRow(r), r.reference, left, manageUrl(r));
+    await db.audit('booking', r.id, 'link_resent');
+    return notify.toParent(r.parent_email, m.subject, m.text);
+  }
+
+  /** Admin: email a parent the booking link for their paid block again. */
+  async function resendLink(id) {
+    const r = await byId(id);
+    if (!r) throw Object.assign(new Error('Booking not found'), { status: 404 });
+    if (!isBlock(r) || r.status !== 'paid') throw Object.assign(new Error('Only a paid block has a booking link.'), { status: 409 });
+    return { sent: Boolean(await sendLink(r)) };
+  }
+
+  /**
+   * A parent who lost their link asks for it by email address. The link only ever goes to the address
+   * the block was bought with, and the caller is never told whether that address has a block.
+   */
+  async function resendLinksTo(email) {
+    const rows = await db.all("SELECT * FROM bookings WHERE LOWER(parent_email) = ? AND status = 'paid' AND block_id IS NULL AND sessions > 1 AND session_date = '' ORDER BY id DESC LIMIT 5", String(email).toLowerCase());
+    for (const r of rows) await sendLink(r);
+  }
+
+  return { book, taken, publicStatus, blockStatus, bookFromBlock, handleStripeWebhook, cancel, markPaidByAdmin, resendLink, resendLinksTo, cardReady };
 }
 
 module.exports = { create, KIND };
