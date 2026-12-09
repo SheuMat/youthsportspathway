@@ -21,6 +21,7 @@ const TYPES = {
   '.ico': 'image/x-icon', '.mp4': 'video/mp4', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml'
 };
 const PUBLIC_DIRS = ['css', 'js', 'assets'];
+const ROOT_FILES = ['robots.txt', 'sitemap.xml'];
 const MAX_BODY = 32 * 1024;
 const MAX_WEBHOOK_BODY = 512 * 1024;
 
@@ -428,7 +429,7 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
     if (rel === '/') rel = '/index.html';
     const clean = path.posix.normalize(rel).replace(/^\/+/, '');
     const top = clean.split('/')[0];
-    const allowed = (!clean.includes('/') && clean.endsWith('.html')) || PUBLIC_DIRS.includes(top);
+    const allowed = (!clean.includes('/') && clean.endsWith('.html')) || PUBLIC_DIRS.includes(top) || ROOT_FILES.includes(clean);
     if (!allowed || clean.includes('..') || clean.split('/').some((s) => s.startsWith('.'))) return notFound(res);
     const file = path.join(config.root, clean);
     if (!file.startsWith(config.root + path.sep)) return notFound(res);
