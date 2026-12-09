@@ -24,6 +24,8 @@ const PUBLIC_DIRS = ['css', 'js', 'assets'];
 const ROOT_FILES = ['robots.txt', 'sitemap.xml'];
 const MAX_BODY = 32 * 1024;
 const MAX_WEBHOOK_BODY = 512 * 1024;
+const TEST_PAYMENT_KIND = 'admin_test';
+const TEST_PAYMENT_PENCE = 100;
 
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -196,10 +198,55 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
     }
     let ev;
     try { ev = JSON.parse(raw.toString('utf8')); } catch { return send(res, 400, { error: 'Invalid JSON' }); }
-    // 1:1 bookings label their Stripe objects; everything else is a membership payment.
+    // 1:1 bookings and admin test payments label their Stripe objects; everything else is a membership payment.
     const obj = ev && ev.data && ev.data.object;
+    if (obj && obj.metadata && obj.metadata.ysp_kind === TEST_PAYMENT_KIND) return send(res, 200, await onTestPayment(ev));
     if (obj && obj.metadata && obj.metadata.ysp_kind === bookingsMod.KIND) return send(res, 200, await bookings.handleStripeWebhook(ev));
     send(res, 200, await billing.handleStripeWebhook(ev));
+  }
+
+  // ── Admin card payment test ──
+  // A £1 payment an admin makes with their own card, to prove the live key and the webhook both work.
+  // It is not linked to any booking or member; refund it in the Stripe dashboard afterwards.
+  async function createTestPayment(user) {
+    if (!stripe || !config.stripe.webhookConfigured) throw Object.assign(new Error('Card payments are not switched on.'), { status: 503, expose: true });
+    const metadata = { ysp_kind: TEST_PAYMENT_KIND, ysp_by: user.email };
+    let session;
+    try {
+      session = await stripe.createCheckoutSession({
+        mode: 'payment',
+        payment_method_types: ['card'],
+        line_items: [{ quantity: 1, price_data: { currency: 'gbp', unit_amount: TEST_PAYMENT_PENCE, product_data: { name: 'YSP card payment test', description: 'A £1 test of the website\'s card payments. Refund it in Stripe afterwards.' } } }],
+        customer_email: /@/.test(user.email) ? user.email : undefined,
+        metadata,
+        payment_intent_data: { metadata, description: 'YSP website card payment test' },
+        success_url: `${config.publicBaseUrl}/admin.html?testpay=paid`,
+        cancel_url: `${config.publicBaseUrl}/admin.html?testpay=cancelled`,
+        expires_at: Math.floor(now().getTime() / 1000) + 30 * 60
+      }, `ysp-test-${now().getTime()}-${crypto.randomBytes(4).toString('hex')}`);
+    } catch (err) {
+      log.error(`[test payment] Stripe error: ${err.message}`);
+      throw Object.assign(new Error(`Stripe refused the test payment: ${err.message}`), { status: 502, expose: true });
+    }
+    await db.audit('test_payment', null, 'checkout_created', `${user.email} ${session.id}`);
+    return { checkoutUrl: session.url, mode: config.stripe.mode };
+  }
+
+  async function onTestPayment(ev) {
+    const s = ev.data.object;
+    const paid = (ev.type === 'checkout.session.completed' || ev.type === 'checkout.session.async_payment_succeeded') && s.payment_status === 'paid';
+    if (!paid) return { ok: true, test: true, ignored: ev.type };
+    const amount = `£${((s.amount_total || TEST_PAYMENT_PENCE) / 100).toFixed(2)}`;
+    await db.audit('test_payment', null, 'paid', `${s.metadata.ysp_by || ''} ${s.id}`);
+    await notify.toYsp(`Card payment test: ${amount} received`, [
+      `The website's ${config.stripe.mode === 'live' ? 'LIVE' : 'test-mode'} card payments are working: Stripe took ${amount} and told the website about it.`,
+      '',
+      `Started by: ${s.metadata.ysp_by || 'an admin'}`,
+      `Stripe checkout: ${s.id}`,
+      '',
+      'This was only a test, so refund it: Stripe dashboard > Payments > find the payment "YSP website card payment test" > Refund.'
+    ].join('\n'));
+    return { ok: true, test: true, paid: true };
   }
 
   // ── 1:1 coaching ──
@@ -381,6 +428,9 @@ function createApp({ config, db, gc, stripe, notify, log = console, now = () => 
     if (req.method === 'POST' && p === '/api/admin/monthly/closure-emails') {
       const b = await readJson(req);
       return send(res, 200, { ok: true, ...(await makeups.sendOffers(validate.str(b.month || '', 7), validate.str(b.replyBy || '', 10), user.email)) });
+    }
+    if (req.method === 'POST' && p === '/api/admin/test-payment') {
+      return send(res, 200, { ok: true, ...(await createTestPayment(user)) });
     }
     if (req.method === 'POST' && p === '/api/admin/monthly/collect') {
       const b = await readJson(req);
