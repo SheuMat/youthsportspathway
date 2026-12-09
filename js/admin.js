@@ -152,12 +152,39 @@
     });
     return [el('h2', {}, [title + ' (' + rows.length + ')']), el('div', { class: 'wrap' }, [el('table', {}, [el('thead', {}, [head]), el('tbody', {}, body)])])];
   }
+  // £1 card payment with the admin's own card, to prove card payments work end to end.
+  var testPayResult = (/[?&]testpay=(paid|cancelled)\b/.exec(window.location.search) || [])[1] || '';
+  if (testPayResult && window.history.replaceState) window.history.replaceState(null, '', window.location.pathname);
+  function testPaymentBox(mode) {
+    var live = mode === 'live';
+    var note = el('div');
+    if (testPayResult === 'paid') note.appendChild(msg('ok', 'Stripe says your £1 test payment went through. Within a minute you should get an email titled "Card payment test: £1.00 received" — that proves the website heard about it too. Then refund the £1 in your Stripe dashboard (Payments > the test payment > Refund).'));
+    if (testPayResult === 'cancelled') note.appendChild(msg('err', 'The test payment was cancelled. Nothing was taken.'));
+    testPayResult = '';
+    var btn = el('button', { type: 'button', class: 'primary' }, ['Pay £1 test with my card']);
+    btn.onclick = function () {
+      if (!window.confirm((live ? 'This takes a REAL £1 from the card you enter. ' : 'Card payments are in test mode, so use the test card 4242 4242 4242 4242. ') + 'You will go to Stripe\'s payment page, then come back here.\n\nAfterwards, refund it in your Stripe dashboard. Continue?')) return;
+      btn.disabled = true;
+      api('POST', '/api/admin/test-payment', {}).then(function (r) { window.location.href = r.checkoutUrl; })
+        .catch(function (e) { btn.disabled = false; note.innerHTML = ''; note.appendChild(msg('err', e.message)); });
+    };
+    return el('div', { class: 'card' }, [
+      el('h2', {}, ['Test card payments']),
+      el('p', {}, ['Pay £1 with your own card to check card payments work from start to finish. It isn\'t linked to any booking or member. ' + (live ? 'This is a real payment, so refund it in Stripe afterwards (Stripe keeps its small fee).' : 'Card payments are in test mode, so no real money moves.')]),
+      note,
+      el('p', {}, [btn])
+    ]);
+  }
+
   function renderSubmissions(out, d) {
     var b = [];
     b.push('GoCardless: ' + (d.gocardless.enabled ? d.gocardless.environment.toUpperCase() : 'DISABLED') + (d.gocardless.problems.length ? ' — ' + d.gocardless.problems.join('; ') : ''));
+    var card = d.stripe || {};
+    b.push('Card payments (Stripe): ' + (card.enabled ? card.mode.toUpperCase() + (card.webhookConfigured ? '' : ' — webhook secret missing') : 'OFF') + (card.problems && card.problems.length ? ' — ' + card.problems.join('; ') : ''));
     b.push('Email notifications: ' + (d.emailConfigured ? 'on' : 'OFF — check this page for new submissions'));
     window.YSP.programmes.forEach(function (p) { if (!p.paidRegistrationOpen) b.push(p.name + ': paid registration is closed (Programmes & prices tab)'); });
     b.forEach(function (t) { out.appendChild(el('div', { class: 'banner' }, [t])); });
+    if (card.enabled && card.webhookConfigured) out.appendChild(testPaymentBox(card.mode));
 
     table('Taster requests', [['Ref', 'reference'], ['Status', 'status'], ['Programme', 'programme_id'], ['Day', 'day'], ['Date', 'preferred_date'], ['Child', 'child_name'], ['Age', 'child_age'], ['Parent', 'parent_name'], ['Email', 'parent_email'], ['Phone', 'parent_phone'], ['Repeat check', 'repeat_flag'], ['Photos', 'consent_photo'], ['Emergency', 'emergency_phone'], ['Notes', 'notes'], ['Marketing', 'marketing_consent']], d.tasters, function (r) {
       return [

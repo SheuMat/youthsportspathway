@@ -457,3 +457,52 @@ describe('1:1 bookings when card payments are not ready', () => {
     });
   }
 });
+
+describe('admin £1 card payment test', () => {
+  const auth = { Authorization: 'Bearer ' + ADMIN };
+
+  test('only a signed-in admin can start it, and it opens a £1 Stripe checkout tied to nothing else', async () => {
+    const s = await startServer();
+    try {
+      assert.equal((await post(s, '/api/admin/test-payment', {})).status, 401);
+      const r = await post(s, '/api/admin/test-payment', {}, auth);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.match(r.body.checkoutUrl, /^https:\/\/checkout\.stripe\.com\//);
+      assert.equal(r.body.mode, 'test');
+      const call = s.stMock.calls.find((c) => c.path === '/v1/checkout/sessions');
+      assert.equal(call.params['line_items[0][price_data][unit_amount]'], '100');
+      assert.equal(call.params['metadata[ysp_kind]'], 'admin_test');
+      assert.equal(call.params.success_url, 'https://example.test/admin.html?testpay=paid');
+      assert.equal(await s.db.get('SELECT COUNT(*) AS n FROM bookings').then((x) => Number(x.n)), 0);
+    } finally { await stop(s); }
+  });
+
+  test('when Stripe confirms it, YSP is emailed and no booking or membership is touched', async () => {
+    const s = await startServer();
+    try {
+      const r = await post(s, '/api/admin/test-payment', {}, auth);
+      const id = r.body.checkoutUrl.split('/').pop();
+      const paid = s.stMock.pay(id);
+      const w = await stripeWebhook(s, 'evt_test_1', 'checkout.session.completed', paid);
+      assert.equal(w.status, 200, JSON.stringify(w.body));
+      assert.equal(w.body.paid, true);
+      const m = mail(s, 'ysp', /^Card payment test: £1\.00 received/);
+      assert.equal(m.length, 1);
+      assert.match(m[0].text, /refund it/);
+      assert.equal(await s.db.get('SELECT COUNT(*) AS n FROM bookings').then((x) => Number(x.n)), 0);
+      // An expired or unpaid test session is ignored quietly.
+      const w2 = await stripeWebhook(s, 'evt_test_2', 'checkout.session.expired', { ...paid, payment_status: 'unpaid' });
+      assert.equal(w2.status, 200);
+      assert.equal(mail(s, 'ysp', /^Card payment test/).length, 1);
+    } finally { await stop(s); }
+  });
+
+  test('refused when card payments are not switched on', async () => {
+    const s = await startServer({ withStripe: false });
+    try {
+      const r = await post(s, '/api/admin/test-payment', {}, auth);
+      assert.equal(r.status, 503);
+      assert.match(r.body.error, /not switched on/);
+    } finally { await stop(s); }
+  });
+});
